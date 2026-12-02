@@ -1,0 +1,23 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Dex Manager
+GenericName=File Manager
+Comment=Professional Linux file manager combining Nemo and Thunar tools
+Exec=dex-manager %U
+Icon=dex-manager
+Terminal=false
+StartupNotify=true
+StartupWMClass=dex-manager
+Categories=System;FileTools;FileManager;Utility;
+Keywords=file;manager;folders;directories;explorer;thunar;nemo;
+MimeType=inode/directory;
+Actions=new-window;split-view;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=dex-manager --new-window
+
+[Desktop Action split-view]
+Name=Open in Dual-Pane Split View
+Exec=dex-manager --split

@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dex-manager"
+version = "1.0.0"
+description = "Professional cross-distro Linux file manager combining Nemo and Thunar power tools with a curved White, Dark Blue, Black, and Dark Red theme"
+readme = "README.md"
+license = {text = "GPL-3.0-or-later"}
+requires-python = ">=3.10"
+authors = [
+    {name = "Dexorto1", email = "250877741+Dexorto1@users.noreply.github.com"}
+]
+keywords = ["file-manager", "linux", "desktop", "thunar", "nemo", "pyqt5", "qt"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: X11 Applications :: Qt",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Desktop Environment :: File Managers",
+]
+dependencies = [
+    "PyQt5>=5.15.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Dexorto1/dex-manager"
+Repository = "https://github.com/Dexorto1/dex-manager"
+Issues = "https://github.com/Dexorto1/dex-manager/issues"
+
+[project.scripts]
+dex-manager = "dex_manager.__main__:main"
+
+[project.gui-scripts]
+dex-manager-gui = "dex_manager.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

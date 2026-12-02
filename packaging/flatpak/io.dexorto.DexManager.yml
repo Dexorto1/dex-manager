@@ -1,0 +1,25 @@
+app-id: io.dexorto.DexManager
+runtime: org.kde.Platform
+runtime-version: '5.15-23.08'
+sdk: org.kde.Sdk
+command: dex-manager
+finish-args:
+  - --share=ipc
+  - --socket=x11
+  - --socket=wayland
+  - --filesystem=host
+  - --talk-name=org.freedesktop.UDisks2
+  - --talk-name=org.gtk.vfs.*
+modules:
+  - name: dex-manager
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/share/dex-manager /app/bin /app/share/applications /app/share/icons/hicolor/scalable/apps
+      - cp -r src /app/share/dex-manager/
+      - install -Dm755 dex-manager /app/share/dex-manager/dex-manager
+      - ln -sf /app/share/dex-manager/dex-manager /app/bin/dex-manager
+      - install -Dm644 assets/dex-manager.desktop /app/share/applications/io.dexorto.DexManager.desktop
+      - install -Dm644 assets/dex-manager.svg /app/share/icons/hicolor/scalable/apps/io.dexorto.DexManager.svg
+    sources:
+      - type: dir
+        path: ../..
