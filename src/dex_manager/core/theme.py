@@ -124,8 +124,8 @@ def build_qpalette(palette: ThemePalette) -> object:
     qp.setColor(QPalette.WindowText, QColor(palette.text_primary))
     qp.setColor(QPalette.Base, QColor(palette.bg_surface))
     qp.setColor(QPalette.AlternateBase, QColor(palette.bg_elevated))
-    qp.setColor(QPalette.ToolTipBase, QColor(palette.bg_navy_dark))
-    qp.setColor(QPalette.ToolTipText, QColor(palette.text_on_navy))
+    qp.setColor(QPalette.ToolTipBase, QColor(palette.bg_elevated))
+    qp.setColor(QPalette.ToolTipText, QColor(palette.text_primary))
     qp.setColor(QPalette.Text, QColor(palette.text_primary))
     qp.setColor(QPalette.Button, QColor(palette.bg_chrome))
     qp.setColor(QPalette.ButtonText, QColor(palette.text_on_chrome))
@@ -596,8 +596,14 @@ QTreeView#SidebarTree {{
     color: {p.text_on_chrome};
 }}
 
-QTreeView::item, QListView::item, QTableView::item, QListWidget::item, QTreeWidget::item {{
-    padding: 2px 6px;
+QTreeView::item, QTableView::item {{
+    padding: 3px 6px;
+    border-radius: 0px;
+    border: none;
+}}
+
+QListView::item, QListWidget::item, QTreeWidget::item {{
+    padding: 3px 6px;
     border-radius: {r_item}px;
     border: 1px solid transparent;
 }}
@@ -607,8 +613,13 @@ QListWidget::item:hover, QTreeWidget::item:hover {{
     background-color: {p.bg_hover};
 }}
 
-QTreeView::item:selected, QListView::item:selected, QTableView::item:selected,
-QListWidget::item:selected, QTreeWidget::item:selected {{
+QTreeView::item:selected, QTableView::item:selected {{
+    background-color: {p.bg_navy};
+    color: {p.text_on_navy};
+    border: none;
+}}
+
+QListView::item:selected, QListWidget::item:selected, QTreeWidget::item:selected {{
     background-color: {p.bg_navy};
     color: {p.text_on_navy};
     border: 1px solid {p.border_navy};
@@ -789,15 +800,7 @@ QStatusBar::item {{
     border: none;
 }}
 
-/* ── Tooltips & Badges ───────────────────────────────────────────── */
-QToolTip {{
-    background-color: {p.bg_navy_dark};
-    color: {p.text_on_navy};
-    border: 1px solid {p.accent_red};
-    border-radius: {r_item}px;
-    padding: 5px 8px;
-}}
-
+/* ── Section Badges & Headings ───────────────────────────────────── */
 QLabel#SectionBadge {{
     background-color: {p.accent_red};
     color: {p.text_on_red};

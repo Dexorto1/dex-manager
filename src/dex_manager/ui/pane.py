@@ -12,11 +12,15 @@ from PyQt5.QtCore import (
     QItemSelectionModel,
     QModelIndex,
     QObject,
+    QPoint,
+    QRect,
     QSize,
     Qt,
     QThread,
+    QTimer,
     pyqtSignal,
 )
+from PyQt5.QtGui import QCursor
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -32,6 +36,7 @@ from PyQt5.QtWidgets import (
     QStackedWidget,
     QTabBar,
     QToolButton,
+    QToolTip,
     QTreeView,
     QVBoxLayout,
     QWidget,
@@ -140,6 +145,13 @@ class FilePane(QFrame):
         self._show_hidden: bool = config.show_hidden_default
         self._icon_size: int = config.icon_size
         self._search_worker: Optional[_SearchWorker] = None
+        self._hover_row: int = -1
+        self._hover_view: Optional[QAbstractItemView] = None
+        self._pending_tip_text: str = ""
+        self._pending_tip_rect: QRect = QRect()
+        self._hover_tip_timer = QTimer(self)
+        self._hover_tip_timer.setSingleShot(True)
+        self._hover_tip_timer.timeout.connect(self._show_pending_hover_tip)
 
         self._watcher = QFileSystemWatcher(self)
         self._watcher.directoryChanged.connect(self._on_fs_changed)
@@ -254,28 +266,92 @@ class FilePane(QFrame):
         view.doubleClicked.connect(self._on_item_activated)
         view.clicked.connect(self._on_item_clicked)
         view.selectionModel().selectionChanged.connect(self._on_selection_changed)
+        view.setMouseTracking(True)
+        view.viewport().setMouseTracking(True)
         view.installEventFilter(self)
         view.viewport().installEventFilter(self)
         self._view_stack.addWidget(view)
 
+    def _hide_hover_tip(self, *, reset_row: bool = False) -> None:
+        self._hover_tip_timer.stop()
+        self._pending_tip_text = ""
+        if reset_row:
+            self._hover_row = -1
+            self._hover_view = None
+        QToolTip.showText(QPoint(), "")
+
+    def _show_pending_hover_tip(self) -> None:
+        view = self._hover_view
+        if view is None or not view.isVisible() or not self._pending_tip_text:
+            return
+        vp = view.viewport()
+        local_pos = vp.mapFromGlobal(QCursor.pos())
+        if not vp.rect().contains(local_pos):
+            return
+        idx = view.indexAt(local_pos)
+        if not idx.isValid() or idx.row() != self._hover_row:
+            return
+        QToolTip.showText(QPoint(), "")
+        QToolTip.showText(QCursor.pos(), self._pending_tip_text, vp, self._pending_tip_rect)
+
+    def _view_for_watched(self, watched: QObject) -> Optional[QAbstractItemView]:
+        for view in (self.tree_view, self.list_view):
+            if view is not None and (watched is view or watched is view.viewport()):
+                return view
+        return None
+
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if event.type() == QEvent.Wheel and (event.modifiers() & Qt.ControlModifier):  # type: ignore[attr-defined]
-            delta = event.angleDelta().y()  # type: ignore[attr-defined]
-            if delta > 0:
-                self.zoomStepRequested.emit(ZOOM_STEP)
+        etype = event.type()
+        view = self._view_for_watched(watched)
+        if view is not None:
+            if etype == QEvent.Wheel and (event.modifiers() & Qt.ControlModifier):  # type: ignore[attr-defined]
+                self._hide_hover_tip(reset_row=True)
+                delta = event.angleDelta().y()  # type: ignore[attr-defined]
+                if delta > 0:
+                    self.zoomStepRequested.emit(ZOOM_STEP)
+                    return True
+                if delta < 0:
+                    self.zoomStepRequested.emit(-ZOOM_STEP)
+                    return True
+            if etype == QEvent.MouseMove and watched is view.viewport():
+                idx = view.indexAt(event.pos())  # type: ignore[attr-defined]
+                new_row = idx.row() if idx.isValid() else -1
+                if new_row != self._hover_row:
+                    self._hide_hover_tip(reset_row=False)
+                    self._hover_row = new_row
+                    self._hover_view = view if new_row >= 0 else None
+            elif etype == QEvent.ToolTip and watched is view.viewport():
+                idx = view.indexAt(event.pos())  # type: ignore[attr-defined]
+                if not idx.isValid():
+                    self._hide_hover_tip(reset_row=True)
+                    return True
+                if idx.row() == self._hover_row and QToolTip.isVisible():
+                    return True
+                tip = idx.sibling(idx.row(), 0).data(Qt.ToolTipRole)
+                if not tip:
+                    self._hide_hover_tip(reset_row=True)
+                    return True
+                vr = view.visualRect(idx)
+                rect = QRect(0, vr.top(), watched.width(), vr.height()) if view is self.tree_view else vr  # type: ignore[attr-defined]
+                if idx.row() != self._hover_row:
+                    self._hide_hover_tip(reset_row=False)
+                    self._hover_row = idx.row()
+                self._hover_view = view
+                self._pending_tip_text = str(tip)
+                self._pending_tip_rect = rect
+                self._hover_tip_timer.start(140)
                 return True
-            if delta < 0:
-                self.zoomStepRequested.emit(-ZOOM_STEP)
-                return True
-        if event.type() == QEvent.KeyPress and watched in (self.tree_view, self.list_view):
-            key = event.key()  # type: ignore[attr-defined]
-            if key in (Qt.Key_Return, Qt.Key_Enter):
-                view = self.active_view()
-                if view.state() != QAbstractItemView.EditingState:  # type: ignore[attr-defined]
-                    idx = view.currentIndex()
-                    if idx.isValid():
-                        self._on_item_activated(idx)
-                        return True
+            elif etype in (QEvent.Leave, QEvent.MouseButtonPress, QEvent.FocusOut, QEvent.Hide, QEvent.Wheel):
+                self._hide_hover_tip(reset_row=True)
+            elif etype == QEvent.KeyPress and watched in (self.tree_view, self.list_view):
+                self._hide_hover_tip(reset_row=True)
+                key = event.key()  # type: ignore[attr-defined]
+                if key in (Qt.Key_Return, Qt.Key_Enter):
+                    if view.state() != QAbstractItemView.EditingState:  # type: ignore[attr-defined]
+                        idx = view.currentIndex()
+                        if idx.isValid():
+                            self._on_item_activated(idx)
+                            return True
         return super().eventFilter(watched, event)
 
     def _ensure_tree_view(self) -> QTreeView:
@@ -476,6 +552,7 @@ class FilePane(QFrame):
         self._load_current_tab(self.current_location())
 
     def _load_current_tab(self, location: str) -> None:
+        self._hide_hover_tip(reset_row=True)
         # Apply saved per-folder view state for real folders
         if not location.startswith(("trash://", "recent://", "starred://", "search://")) and not is_vfs_uri(location):
             fv = self._config.get_folder_view(location)

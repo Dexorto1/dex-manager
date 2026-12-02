@@ -46,6 +46,8 @@ class TestTheme(unittest.TestCase):
             self.assertIn("#SidebarTree", qss)
             self.assertIn("#InspectorDivision", qss)
             self.assertIn("#BottomDrawerDivision", qss)
+            self.assertNotIn("QToolTip {{", qss)
+            self.assertNotIn("QToolTip {", qss)
             self.assertNotIn("box-shadow", qss.lower())
             # Validate every hex color emitted in QSS is matte (non-neon)
             for hex_color in set(re.findall(r"#[0-9a-fA-F]{6}\b", qss)):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import re
 from pathlib import Path
 from typing import Any, Optional
@@ -286,16 +287,29 @@ class DirectoryTableModel(QAbstractTableModel):
             return entry.name
 
         if role == Qt.ToolTipRole:
-            parts = [entry.target_str]
+            if col != 0:
+                return None
+            target = entry.target_str
+            if len(target) > 100:
+                target = f"{target[:46]}…{target[-46:]}"
+            parts = [target]
             if entry.is_symlink and entry.symlink_target:
-                parts.append(f"-> {entry.symlink_target}")
-            if not entry.is_dir:
+                parts.append(f"Link: -> {entry.symlink_target}")
+            if entry.is_dir:
+                items_txt = f" ({entry.item_count} items)" if entry.item_count is not None else ""
+                parts.append(f"Type: Folder{items_txt}")
+            else:
                 parts.append(f"Size: {format_size(entry.size)} ({entry.size:,} bytes)")
+            if entry.mtime > 0:
+                parts.append(f"Modified: {format_timestamp(entry.mtime, self._date_format)}")
             parts.append(f"Permissions: {entry.permissions_str} ({entry.permissions_octal})")
             note = self._metadata.get_note(entry.path)
             if note:
                 parts.append(f"Note: {note}")
-            return "\n".join(parts)
+            tip = "\n".join(parts)
+            if "<" in tip and ">" in tip:
+                return html.escape(tip).replace("\n", "<br>")
+            return tip
 
         if role == ROLE_SORT_VALUE:
             if col == 0:

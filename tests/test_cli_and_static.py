@@ -68,12 +68,15 @@ class TestCliAndStaticIntegrity(unittest.TestCase):
         model_src = (PROJECT_ROOT / "src/dex_manager/ui/fs_model.py").read_text(encoding="utf-8")
         self.assertIn("def set_icon_zoom(", model_src)
         self.assertIn("QSize(-1, self._row_height_hint)", model_src)
+        self.assertIn("html.escape", model_src)
 
         pane_src = (PROJECT_ROOT / "src/dex_manager/ui/pane.py").read_text(encoding="utf-8")
         self.assertIn("self._config.icon_size = new_sz", pane_src)
         self.assertIn("MAX_ICON_SIZE", pane_src)
         self.assertIn("compute_detail_icon_size", pane_src)
         self.assertIn("doItemsLayout()", pane_src)
+        self.assertIn("_hover_tip_timer", pane_src)
+        self.assertIn("QEvent.ToolTip", pane_src)
         self.assertNotIn("view.activated.connect", pane_src)
 
         icons_src = (PROJECT_ROOT / "src/dex_manager/ui/icons.py").read_text(encoding="utf-8")
@@ -84,6 +87,7 @@ class TestCliAndStaticIntegrity(unittest.TestCase):
         self.assertIn("windowClosed = pyqtSignal(object)", mw_src)
         self.assertIn("setRange(MIN_ICON_SIZE, MAX_ICON_SIZE)", mw_src)
         self.assertIn("build_qpalette", mw_src)
+        self.assertIn("QToolTip.setPalette", mw_src)
         self.assertIn("setUpdatesEnabled(False)", mw_src)
         self.assertNotIn("self._conflict_default", mw_src)
 

@@ -25,6 +25,7 @@ from PyQt5.QtWidgets import (
     QSplitter,
     QToolBar,
     QToolButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -530,8 +531,12 @@ class MainWindow(QMainWindow):
             self.setUpdatesEnabled(False)
             try:
                 qfont = QFont(ui_font.family, int(round(ui_font.size)))
-                app.setPalette(build_qpalette(palette))  # type: ignore[arg-type]
+                qpal = build_qpalette(palette)
+                tip_font = QFont(ui_font.family, max(8, int(round(ui_font.size - 1))))
+                app.setPalette(qpal)  # type: ignore[arg-type]
                 app.setFont(qfont)
+                QToolTip.setPalette(qpal)  # type: ignore[arg-type]
+                QToolTip.setFont(tip_font)
                 app.setStyleSheet(qss)
                 self.left_pane.set_active(self._active_pane is self.left_pane)
                 if self.right_pane is not None:
