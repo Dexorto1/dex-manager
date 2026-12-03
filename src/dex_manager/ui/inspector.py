@@ -200,9 +200,11 @@ class InspectorDivision(QFrame):
         self._current_entry = None
         self._lbl_title.setText("No item selected")
         self._lbl_git.setVisible(False)
+        self._txt_preview.clear()
         self._txt_preview.setVisible(False)
+        self._lbl_preview_img.clear()
         self._lbl_preview_img.setVisible(True)
-        self._lbl_preview_img.setPixmap(get_vector_icon("folder", 64).pixmap(64, 64))
+        self._lbl_preview_img.setPixmap(get_vector_icon("folder", 48).pixmap(48, 48))
         for lbl in self._meta_labels.values():
             lbl.setText("—")
         for btn in self._emblem_btns.values():
@@ -315,8 +317,10 @@ class InspectorDivision(QFrame):
             return
 
         suffix = entry.path.suffix.lower()
+        self._lbl_preview_img.clear()
+        self._txt_preview.clear()
         if suffix in IMAGE_SUFFIXES and entry.size <= 16 * 1024 * 1024:
-            scaled, orig_w, orig_h = load_scaled_pixmap(entry.path, 260, 170)
+            scaled, orig_w, orig_h = load_scaled_pixmap(entry.path, 220, 150)
             if not scaled.isNull():
                 self._lbl_preview_img.setPixmap(scaled)
                 self._meta_labels["Type"].setText(f"{mime} ({orig_w}×{orig_h})")
@@ -334,10 +338,10 @@ class InspectorDivision(QFrame):
                 pass
             return
 
-        # Text preview (capped at 8 KiB for minimal RAM)
+        # Text preview (capped at 6 KiB for minimal RAM)
         try:
             with entry.path.open("rb") as fp:
-                chunk = fp.read(8192)
+                chunk = fp.read(6144)
             if chunk and b"\x00" not in chunk[:2048]:
                 self._lbl_preview_img.setVisible(False)
                 self._txt_preview.setPlainText(chunk.decode("utf-8", errors="replace"))

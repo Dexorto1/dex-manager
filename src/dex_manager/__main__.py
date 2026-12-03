@@ -21,6 +21,15 @@ for _cand in _FALLBACK_PY_PATHS:
             sys.path.append(str(_cand))
 
 os.environ.setdefault("MALLOC_ARENA_MAX", "2")
+os.environ.setdefault("MALLOC_TRIM_THRESHOLD_", "32768")
+os.environ.setdefault("MALLOC_MMAP_THRESHOLD_", "32768")
+os.environ.setdefault("QT_IMAGEIO_MAXALLOC", "16")
+os.environ.setdefault("QT_XCB_GL_INTEGRATION", "none")
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+os.environ.setdefault("QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "0")
+if os.environ.get("DEX_MANAGER_KEEP_PLATFORMTHEME") != "1":
+    os.environ.pop("QT_QPA_PLATFORMTHEME", None)
+    os.environ.pop("QT_STYLE_OVERRIDE", None)
 
 from .app import run_app
 

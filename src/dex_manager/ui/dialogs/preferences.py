@@ -139,11 +139,15 @@ class PreferencesDialog(QDialog):
         # Tab 3: Linux Integration
         t_sys = QWidget()
         s_lay = QVBoxLayout(t_sys)
-        s_lay.addWidget(
-            QLabel(
-                "Integrate Dex Manager as your Linux desktop's default directory handler (inode/directory)."
-            )
+        info_lbl = QLabel(
+            "By default, Dex Manager never modifies your existing system file manager or MIME defaults.\n"
+            "Use the optional button below only if you explicitly want folders (inode/directory) to open with Dex Manager."
         )
+        info_lbl.setWordWrap(True)
+        s_lay.addWidget(info_lbl)
+        self._lbl_cur_handler = QLabel(f"Current system folder handler: {self._query_default_fm()}")
+        self._lbl_cur_handler.setObjectName("MutedLabel")
+        s_lay.addWidget(self._lbl_cur_handler)
         btn_def_fm = QPushButton("Set Dex Manager as Default File Manager")
         btn_def_fm.clicked.connect(self._set_default_fm)
         s_lay.addWidget(btn_def_fm)
@@ -165,6 +169,21 @@ class PreferencesDialog(QDialog):
         self._font_combo.setEnabled(not match_thunar)
         self._font_size.setEnabled(not match_thunar)
 
+    def _query_default_fm(self) -> str:
+        try:
+            proc = subprocess.run(
+                ["xdg-mime", "query", "default", "inode/directory"],
+                capture_output=True,
+                text=True,
+                timeout=1.0,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                return proc.stdout.strip()
+        except Exception:
+            pass
+        return "(unchanged / system default)"
+
     def _set_default_fm(self) -> None:
         try:
             subprocess.run(
@@ -173,6 +192,7 @@ class PreferencesDialog(QDialog):
                 capture_output=True,
                 text=True,
             )
+            self._lbl_cur_handler.setText(f"Current system folder handler: {self._query_default_fm()}")
             QMessageBox.information(
                 self,
                 "Default Handler Updated",

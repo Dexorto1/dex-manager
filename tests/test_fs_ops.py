@@ -20,6 +20,7 @@ from dex_manager.core.fs_ops import (
     format_permissions,
     format_size,
     move_items,
+    natural_sort_key,
     rename_item,
     scan_directory,
 )
@@ -99,6 +100,17 @@ class TestFsOps(unittest.TestCase):
             count = apply_permissions(sub, 0o750, recursive=True)
             self.assertEqual(count, 2)
             self.assertEqual(stat.S_IMODE(f.stat().st_mode), 0o750)
+
+    def test_natural_sort_key_ordering(self) -> None:
+        names = ["item10.txt", "item2.txt", "item02.txt", "item1.txt", "alpha_a", "item1000000000000000000000.txt"]
+        sorted_names = sorted(names, key=natural_sort_key)
+        self.assertEqual(
+            sorted_names[:4],
+            ["alpha_a", "item1.txt", "item2.txt", "item02.txt"],
+        )
+        self.assertEqual(sorted_names[4], "item10.txt")
+        self.assertEqual(sorted_names[5], "item1000000000000000000000.txt")
+        self.assertEqual(natural_sort_key("File02"), natural_sort_key("file2"))
 
 
 if __name__ == "__main__":

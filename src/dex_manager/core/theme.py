@@ -140,6 +140,17 @@ def build_qpalette(palette: ThemePalette) -> object:
     return qp
 
 
+def _compact_qss(raw_qss: str) -> str:
+    """Strip QSS comments, blank lines, and indentation to reduce Qt style tree RAM."""
+    lines: list[str] = []
+    for raw_ln in raw_qss.splitlines():
+        ln = raw_ln.strip()
+        if not ln or (ln.startswith("/*") and ln.endswith("*/")):
+            continue
+        lines.append(ln)
+    return "\n".join(lines)
+
+
 def build_stylesheet(
     palette: ThemePalette,
     ui_font: FontSpec,
@@ -166,7 +177,7 @@ def build_stylesheet(
     chrome_hover = p.bg_navy_hover if p.name == "obsidian_navy" else p.bg_navy_soft
     chrome_hover_fg = p.text_on_navy if p.name == "obsidian_navy" else p.text_primary
 
-    return f"""
+    raw_qss = f"""
 /* ── Global Base & Thunar Typography ─────────────────────────────── */
 QWidget {{
     font-family: "{font_family}", "Outfit", "Cantarell", "Noto Sans", sans-serif;
@@ -815,3 +826,4 @@ QLabel#HeadingLabel {{
     font-weight: 700;
 }}
 """
+    return _compact_qss(raw_qss)

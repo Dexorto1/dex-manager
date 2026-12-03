@@ -16,12 +16,7 @@ if [ -d "$APP_ROOT/src" ]; then
     export PYTHONPATH="$APP_ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
 fi
 
-# Include host local dist-packages if PyQt5 was installed there for Python 3.12
-if [ -d "$HOME/snap/antigravity-cli/common/local/lib/python3.12/dist-packages" ]; then
-    export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$HOME/snap/antigravity-cli/common/local/lib/python3.12/dist-packages"
-fi
-
-# Resolve a working Python interpreter that has PyQt5 available
+# Probe system Python + venv first so native shared Qt5 takes priority over bundled wheels
 CANDIDATES=(
     "${DEX_MANAGER_PYTHON:-}"
     "$APP_ROOT/.venv/bin/python3"
@@ -31,15 +26,25 @@ CANDIDATES=(
     "$(command -v python3 2>/dev/null || true)"
 )
 
+_probe_python() {
+    for py in "${CANDIDATES[@]}"; do
+        [ -n "$py" ] || continue
+        [ -x "$py" ] || continue
+        if "$py" -c "import PyQt5.QtWidgets" >/dev/null 2>&1; then
+            SELECTED_PY="$py"
+            return 0
+        fi
+    done
+    return 1
+}
+
 SELECTED_PY=""
-for py in "${CANDIDATES[@]}"; do
-    [ -n "$py" ] || continue
-    [ -x "$py" ] || continue
-    if "$py" -c "import PyQt5.QtWidgets" >/dev/null 2>&1; then
-        SELECTED_PY="$py"
-        break
+if ! _probe_python; then
+    if [ -d "$HOME/snap/antigravity-cli/common/local/lib/python3.12/dist-packages" ]; then
+        export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$HOME/snap/antigravity-cli/common/local/lib/python3.12/dist-packages"
     fi
-done
+    _probe_python || true
+fi
 
 if [ -z "$SELECTED_PY" ]; then
     echo "Error: PyQt5 runtime not found for Python 3." >&2
@@ -47,6 +52,18 @@ if [ -z "$SELECTED_PY" ]; then
     exit 1
 fi
 
-# Cap glibc malloc arenas to prevent multi-thread heap bloat & run with -O bytecode optimization
+# Prevent loading OpenGL/Mesa DRI GPU drivers or heavy GTK/KDE theme plugins into 2D QtWidgets
+export QT_XCB_GL_INTEGRATION="${QT_XCB_GL_INTEGRATION:-none}"
+export QT_QUICK_BACKEND="${QT_QUICK_BACKEND:-software}"
+export QT_LINUX_ACCESSIBILITY_ALWAYS_ON="${QT_LINUX_ACCESSIBILITY_ALWAYS_ON:-0}"
+if [ "${DEX_MANAGER_KEEP_PLATFORMTHEME:-0}" != "1" ]; then
+    unset QT_QPA_PLATFORMTHEME QT_STYLE_OVERRIDE
+fi
+
+# Route small Python allocations through glibc so malloc_trim() returns pages + cap arenas
+export PYTHONMALLOC="${PYTHONMALLOC:-malloc}"
 export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
-exec "$SELECTED_PY" -O -m dex_manager "$@"
+export MALLOC_TRIM_THRESHOLD_="${MALLOC_TRIM_THRESHOLD_:-32768}"
+export MALLOC_MMAP_THRESHOLD_="${MALLOC_MMAP_THRESHOLD_:-32768}"
+export QT_IMAGEIO_MAXALLOC="${QT_IMAGEIO_MAXALLOC:-16}"
+exec "$SELECTED_PY" -OO -m dex_manager "$@"

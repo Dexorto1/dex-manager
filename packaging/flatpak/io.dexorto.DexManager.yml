@@ -14,12 +14,16 @@ modules:
   - name: dex-manager
     buildsystem: simple
     build-commands:
-      - mkdir -p /app/share/dex-manager /app/bin /app/share/applications /app/share/icons/hicolor/scalable/apps
+      - mkdir -p /app/share/dex-manager/assets /app/bin /app/share/applications /app/share/icons/hicolor/scalable/apps /app/share/icons/hicolor/256x256/apps
       - cp -r src /app/share/dex-manager/
       - install -Dm755 dex-manager /app/share/dex-manager/dex-manager
       - ln -sf /app/share/dex-manager/dex-manager /app/bin/dex-manager
       - install -Dm644 assets/dex-manager.desktop /app/share/applications/io.dexorto.DexManager.desktop
+      - sed -i 's/^Icon=dex-manager$/Icon=io.dexorto.DexManager/' /app/share/applications/io.dexorto.DexManager.desktop
       - install -Dm644 assets/dex-manager.svg /app/share/icons/hicolor/scalable/apps/io.dexorto.DexManager.svg
+      - install -Dm644 assets/dex-manager.png /app/share/icons/hicolor/256x256/apps/io.dexorto.DexManager.png
+      - install -Dm644 assets/dex-manager.svg /app/share/dex-manager/assets/dex-manager.svg
+      - install -Dm644 assets/dex-manager.png /app/share/dex-manager/assets/dex-manager.png
     sources:
       - type: dir
         path: ../..

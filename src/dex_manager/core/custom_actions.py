@@ -7,7 +7,6 @@ import json
 import shlex
 import subprocess
 import uuid
-import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable, Optional
@@ -223,6 +222,8 @@ class CustomActionManager:
         """Import actions from Thunar's ~/.config/Thunar/uca.xml."""
         if not xml_path.is_file():
             return 0
+        import xml.etree.ElementTree as ET
+
         tree = ET.parse(xml_path)
         imported = 0
         for el in tree.findall(".//action"):

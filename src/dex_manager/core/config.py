@@ -19,6 +19,29 @@ def compute_detail_icon_size(icon_size: int) -> int:
     return max(16, min(160, int(round(icon_size * 0.62)) - 2))
 
 
+def compute_scroll_step_px(
+    item_count: int,
+    row_height: int,
+    view_mode: str = "details",
+) -> int:
+    """Compute wheel/step scroll distance in pixels scaled by folder size and row height."""
+    from math import log10
+
+    count = max(0, int(item_count))
+    safe_row = max(24, min(320, int(row_height)))
+    if view_mode == "icons":
+        base_px = max(84.0, safe_row * 0.95)
+    else:
+        base_px = max(78.0, safe_row * 2.8)
+
+    if count <= 40:
+        count_factor = 1.0
+    else:
+        count_factor = min(4.5, 1.0 + 1.35 * log10(count / 40.0))
+
+    return max(72, min(560, int(round(base_px * count_factor))))
+
+
 def get_config_dir() -> Path:
     base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
     path = base / "dex-manager"
@@ -74,8 +97,8 @@ class AppConfig:
     open_tabs_right: list[str] = field(default_factory=list)
     active_tab_left: int = 0
     active_tab_right: int = 0
-    window_width: int = 1380
-    window_height: int = 860
+    window_width: int = 1120
+    window_height: int = 720
     window_maximized: bool = False
     folder_views: dict[str, dict[str, Any]] = field(default_factory=dict)
 
@@ -120,8 +143,8 @@ class AppConfig:
     def set_folder_view(self, directory: str | Path, state: FolderViewState) -> None:
         key = str(Path(directory).resolve())
         self.folder_views[key] = asdict(state)
-        # Keep stored per-folder cache bounded
-        if len(self.folder_views) > 400:
-            oldest_keys = list(self.folder_views.keys())[:-300]
+        # Keep stored per-folder cache strictly bounded
+        if len(self.folder_views) > 160:
+            oldest_keys = list(self.folder_views.keys())[:-120]
             for k in oldest_keys:
                 self.folder_views.pop(k, None)

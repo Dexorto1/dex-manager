@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from dex_manager.core.renamer import SearchReplaceRule, execute_renames, preview_renames
-from dex_manager.core.trash import empty_trash, list_trash, restore_trash_item, trash_item
+from dex_manager.core.trash import count_trash_items, empty_trash, list_trash, restore_trash_item, trash_item
 from dex_manager.core.undo import UndoManager, UndoRecord
 
 
@@ -16,12 +16,14 @@ class TestTrashAndUndo(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             trash_root = root / "Trash"
+            self.assertEqual(count_trash_items(trash_root=trash_root), 0)
             work = root / "work"
             work.mkdir()
             f = work / "notes.txt"
             f.write_text("important data", encoding="utf-8")
 
             titem = trash_item(f, trash_root=trash_root)
+            self.assertEqual(count_trash_items(trash_root=trash_root), 1)
             self.assertFalse(f.exists())
             self.assertTrue(titem.files_path.exists())
             self.assertTrue(titem.info_path.is_file())
@@ -37,12 +39,14 @@ class TestTrashAndUndo(unittest.TestCase):
             self.assertEqual(restored, f)
             self.assertEqual(f.read_text(encoding="utf-8"), "important data")
             self.assertEqual(list_trash(trash_root=trash_root), [])
+            self.assertEqual(count_trash_items(trash_root=trash_root), 0)
 
             # Re-trash & empty
             trash_item(f, trash_root=trash_root)
             removed_cnt = empty_trash(trash_root=trash_root)
             self.assertEqual(removed_cnt, 1)
             self.assertEqual(list_trash(trash_root=trash_root), [])
+            self.assertEqual(count_trash_items(trash_root=trash_root), 0)
 
     def test_undo_redo_bulk_rename_and_trash(self) -> None:
         with TemporaryDirectory() as tmp:

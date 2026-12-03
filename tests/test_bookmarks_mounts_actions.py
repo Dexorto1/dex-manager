@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 from dex_manager.core.bookmarks import BookmarkStore, StarredStore
 from dex_manager.core.custom_actions import CustomAction, CustomActionManager, expand_command
-from dex_manager.core.mounts import list_mounted_devices
+from dex_manager.core.mounts import list_mounted_devices, parse_udisks_mount_output
 
 
 class TestBookmarksMountsActions(unittest.TestCase):
@@ -48,6 +48,131 @@ class TestBookmarksMountsActions(unittest.TestCase):
             self.assertNotIn("/snap/core26/1", paths)
             usb = [d for d in devs if str(d.mountpoint) == "/media/dex/USB Drive"][0]
             self.assertTrue(usb.is_removable)
+
+    def test_unmounted_partitions_usb_pendrives_and_udisks_parser(self) -> None:
+        with TemporaryDirectory() as tmp:
+            mounts = Path(tmp) / "mounts"
+            mounts.write_text("/dev/nvme0n1p2 / ext4 rw 0 0\n", encoding="utf-8")
+
+            lsblk_sample = {
+                "blockdevices": [
+                    {
+                        "name": "nvme0n1",
+                        "kname": "nvme0n1",
+                        "path": "/dev/nvme0n1",
+                        "type": "disk",
+                        "rm": False,
+                        "hotplug": False,
+                        "tran": "nvme",
+                        "children": [
+                            {
+                                "name": "nvme0n1p1",
+                                "kname": "nvme0n1p1",
+                                "path": "/dev/nvme0n1p1",
+                                "type": "part",
+                                "fstype": "vfat",
+                                "label": "EFI",
+                                "partlabel": "EFI System Partition",
+                                "size": 536870912,
+                                "mountpoint": "/boot/efi",
+                            },
+                            {
+                                "name": "nvme0n1p2",
+                                "kname": "nvme0n1p2",
+                                "path": "/dev/nvme0n1p2",
+                                "type": "part",
+                                "fstype": "ext4",
+                                "label": "LinuxRoot",
+                                "size": 250000000000,
+                                "mountpoint": "/",
+                            },
+                            {
+                                "name": "nvme0n1p3",
+                                "kname": "nvme0n1p3",
+                                "path": "/dev/nvme0n1p3",
+                                "type": "part",
+                                "fstype": "ntfs",
+                                "label": "Windows Data",
+                                "size": 500000000000,
+                                "mountpoint": None,
+                            },
+                            {
+                                "name": "nvme0n1p4",
+                                "kname": "nvme0n1p4",
+                                "path": "/dev/nvme0n1p4",
+                                "type": "part",
+                                "fstype": "swap",
+                                "size": 8000000000,
+                                "mountpoint": None,
+                            },
+                        ],
+                    },
+                    {
+                        "name": "sdb",
+                        "kname": "sdb",
+                        "path": "/dev/sdb",
+                        "type": "disk",
+                        "rm": "0",
+                        "hotplug": "1",
+                        "tran": "usb",
+                        "children": [
+                            {
+                                "name": "sdb1",
+                                "kname": "sdb1",
+                                "path": "/dev/sdb1",
+                                "type": "part",
+                                "fstype": "exfat",
+                                "label": "Pendrive 64G",
+                                "size": 64000000000,
+                                "rm": "0",
+                                "mountpoint": None,
+                            }
+                        ],
+                    },
+                    {
+                        "name": "sdc",
+                        "kname": "sdc",
+                        "path": "/dev/sdc",
+                        "type": "disk",
+                        "rm": True,
+                        "hotplug": True,
+                        "tran": "usb",
+                        "fstype": "vfat",
+                        "label": "Superfloppy USB",
+                        "size": 16000000000,
+                        "mountpoint": None,
+                    },
+                ]
+            }
+
+            devs = list_mounted_devices(proc_mounts_path=mounts, lsblk_data=lsblk_sample)
+            by_dev = {d.device: d for d in devs}
+            self.assertIn("/dev/nvme0n1p2", by_dev)
+            self.assertNotIn("/dev/nvme0n1p1", by_dev)
+            self.assertNotIn("/dev/nvme0n1p4", by_dev)
+
+            self.assertIn("/dev/nvme0n1p3", by_dev)
+            win = by_dev["/dev/nvme0n1p3"]
+            self.assertFalse(win.is_mounted)
+            self.assertFalse(win.is_removable)
+            self.assertEqual(win.label, "Windows Data")
+
+            self.assertIn("/dev/sdb1", by_dev)
+            usb1 = by_dev["/dev/sdb1"]
+            self.assertFalse(usb1.is_mounted)
+            self.assertTrue(usb1.is_removable)
+            self.assertEqual(usb1.label, "Pendrive 64G")
+
+            self.assertIn("/dev/sdc", by_dev)
+            usb2 = by_dev["/dev/sdc"]
+            self.assertFalse(usb2.is_mounted)
+            self.assertTrue(usb2.is_removable)
+            self.assertEqual(usb2.label, "Superfloppy USB")
+
+        self.assertEqual(
+            parse_udisks_mount_output("Mounted /dev/sdb1 at /media/user/My USB."),
+            Path("/media/user/My USB"),
+        )
 
     def test_custom_actions_expansion_and_uca_import(self) -> None:
         with TemporaryDirectory() as tmp:

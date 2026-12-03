@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import configparser
 import json
-import mimetypes
 import os
 import shlex
 import shutil
@@ -55,7 +53,7 @@ class MetadataStore:
 
     def save(self) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
+        self._path.write_text(json.dumps(self._data, separators=(",", ":")), encoding="utf-8")
 
     def get_emblems(self, path: Path | str) -> list[str]:
         rec = self._data.get(str(path), {})
@@ -93,24 +91,62 @@ class MetadataStore:
 
 
 _FAST_MIME_EXTS: dict[str, str] = {
+    ".txt": "text/plain",
     ".md": "text/markdown",
+    ".py": "text/x-python",
+    ".json": "application/json",
+    ".html": "text/html",
+    ".htm": "text/html",
+    ".css": "text/css",
+    ".js": "text/javascript",
+    ".sh": "application/x-sh",
+    ".csv": "text/csv",
+    ".xml": "application/xml",
     ".yaml": "application/yaml",
     ".yml": "application/yaml",
     ".toml": "application/toml",
     ".ini": "text/plain",
     ".conf": "text/plain",
     ".log": "text/plain",
+    ".c": "text/x-csrc",
+    ".cpp": "text/x-c++src",
+    ".h": "text/x-chdr",
+    ".hpp": "text/x-c++hdr",
+    ".java": "text/x-java",
     ".rs": "text/x-rust",
     ".go": "text/x-go",
     ".ts": "text/typescript",
     ".tsx": "text/typescript",
     ".jsx": "text/javascript",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".svg": "image/svg+xml",
     ".webp": "image/webp",
-    ".mkv": "video/x-matroska",
-    ".flac": "audio/flac",
-    ".opus": "audio/opus",
+    ".pdf": "application/pdf",
+    ".zip": "application/zip",
+    ".tar": "application/x-tar",
+    ".gz": "application/gzip",
+    ".bz2": "application/x-bzip2",
+    ".xz": "application/x-xz",
+    ".tgz": "application/gzip",
     ".7z": "application/x-7z-compressed",
     ".rar": "application/vnd.rar",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".flac": "audio/flac",
+    ".opus": "audio/opus",
+    ".mp4": "video/mp4",
+    ".mkv": "video/x-matroska",
+    ".avi": "video/x-msvideo",
+    ".mov": "video/quicktime",
+    ".doc": "application/msword",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".odt": "application/vnd.oasis.opendocument.text",
+    ".iso": "application/x-iso9660-image",
     ".deb": "application/vnd.debian.binary-package",
     ".rpm": "application/x-rpm",
     ".appimage": "application/x-executable",
@@ -123,6 +159,8 @@ def guess_mime_type(path: Path, *, allow_subprocess: bool = False) -> str:
     ext = path.suffix.lower()
     if ext in _FAST_MIME_EXTS:
         return _FAST_MIME_EXTS[ext]
+    import mimetypes
+
     mime, _ = mimetypes.guess_type(str(path))
     if mime:
         return mime
@@ -212,20 +250,36 @@ def find_desktop_apps(mime_type: Optional[str] = None, limit: int = 80) -> list[
             continue
         for df in files:
             try:
-                cp = configparser.ConfigParser(interpolation=None)
-                cp.read(df, encoding="utf-8")
-                if not cp.has_section("Desktop Entry"):
+                in_entry = False
+                fields: dict[str, str] = {}
+                with df.open("r", encoding="utf-8", errors="ignore") as fp:
+                    for raw_line in fp:
+                        line = raw_line.strip()
+                        if not line or line.startswith("#"):
+                            continue
+                        if line.startswith("["):
+                            if in_entry:
+                                break
+                            in_entry = line == "[Desktop Entry]"
+                            continue
+                        if not in_entry or "=" not in line:
+                            continue
+                        k, v = line.split("=", 1)
+                        k = k.strip()
+                        if k in ("Type", "Name", "Exec", "Icon", "MimeType", "NoDisplay", "Hidden"):
+                            fields[k] = v.strip()
+
+                if not fields:
                     continue
-                sec = cp["Desktop Entry"]
-                if sec.get("NoDisplay", "").lower() == "true" or sec.get("Hidden", "").lower() == "true":
+                if fields.get("NoDisplay", "").lower() == "true" or fields.get("Hidden", "").lower() == "true":
                     continue
-                if sec.get("Type", "") != "Application":
+                if fields.get("Type", "") != "Application":
                     continue
-                name = sec.get("Name", "").strip()
-                exec_cmd = sec.get("Exec", "").strip()
+                name = fields.get("Name", "")
+                exec_cmd = fields.get("Exec", "")
                 if not name or not exec_cmd or name in seen_names:
                     continue
-                mimes = tuple(m.strip() for m in sec.get("MimeType", "").split(";") if m.strip())
+                mimes = tuple(m.strip() for m in fields.get("MimeType", "").split(";") if m.strip())
                 if mime_type and mimes and mime_type not in mimes:
                     major = mime_type.split("/")[0] + "/*"
                     if major not in mimes:
@@ -235,7 +289,7 @@ def find_desktop_apps(mime_type: Optional[str] = None, limit: int = 80) -> list[
                     DesktopApp(
                         name=name,
                         exec_cmd=exec_cmd,
-                        icon=sec.get("Icon", "application-x-executable"),
+                        icon=fields.get("Icon", "application-x-executable"),
                         desktop_file=df,
                         mime_types=mimes,
                     )

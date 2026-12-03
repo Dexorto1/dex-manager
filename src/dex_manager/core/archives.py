@@ -5,8 +5,6 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-import tarfile
-import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Literal
@@ -55,6 +53,8 @@ def list_archive(archive_path: Path, limit: int = 500) -> list[ArchiveEntry]:
     entries: list[ArchiveEntry] = []
 
     if low.endswith(".zip"):
+        import zipfile
+
         with zipfile.ZipFile(path, "r") as zf:
             for info in zf.infolist()[:limit]:
                 entries.append(
@@ -68,6 +68,8 @@ def list_archive(archive_path: Path, limit: int = 500) -> list[ArchiveEntry]:
         return entries
 
     if low.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")):
+        import tarfile
+
         with tarfile.open(path, "r:*") as tf:
             for idx, member in enumerate(tf):
                 if idx >= limit:
@@ -101,6 +103,8 @@ def extract_archive(archive_path: Path, dest_dir: Path) -> Path:
     low = src.name.lower()
 
     if low.endswith(".zip"):
+        import zipfile
+
         with zipfile.ZipFile(src, "r") as zf:
             for info in zf.infolist():
                 target = _ensure_within_dest(dest, info.filename)
@@ -113,6 +117,8 @@ def extract_archive(archive_path: Path, dest_dir: Path) -> Path:
         return dest
 
     if low.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")):
+        import tarfile
+
         with tarfile.open(src, "r:*") as tf:
             safe_members = []
             for member in tf.getmembers():
@@ -149,6 +155,8 @@ def create_archive(
     out.parent.mkdir(parents=True, exist_ok=True)
 
     if fmt == "zip":
+        import zipfile
+
         with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for src in src_list:
                 if src.is_dir() and not src.is_symlink():
@@ -163,6 +171,8 @@ def create_archive(
                 else:
                     zf.write(src, arcname=src.name)
         return out
+
+    import tarfile
 
     mode_map = {
         "tar": "w",

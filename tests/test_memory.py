@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import gc
+import os
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,7 +17,13 @@ from dex_manager.core.custom_actions import CustomAction
 from dex_manager.core.diff_engine import DiffLine, FolderDiffEntry
 from dex_manager.core.font_resolver import FontSpec
 from dex_manager.core.fs_ops import FileEntry
-from dex_manager.core.memory import BoundedCache, format_rss_mib, get_rss_bytes, trim_process_memory
+from dex_manager.core.memory import (
+    BoundedCache,
+    configure_low_ram_allocator,
+    format_rss_mib,
+    get_rss_bytes,
+    trim_process_memory,
+)
 from dex_manager.core.metadata import DesktopApp, detect_git_summary, guess_mime_type
 from dex_manager.core.mounts import MountDevice
 from dex_manager.core.renamer import RenamePreview
@@ -60,6 +70,47 @@ class TestMemoryAndFastPaths(unittest.TestCase):
         self.assertEqual(cache.get("a"), 1)
         cache.clear()
         self.assertEqual(len(cache), 0)
+
+        byte_cache: BoundedCache[str, bytes] = BoundedCache(max_items=10, max_bytes=1024)
+        byte_cache.put("k1", b"x" * 600, cost_bytes=600)
+        byte_cache.put("k2", b"y" * 600, cost_bytes=600)
+        self.assertIsNone(byte_cache.get("k1"))
+        self.assertIsNotNone(byte_cache.get("k2"))
+        self.assertLessEqual(byte_cache.current_bytes, 1024)
+        byte_cache.put("too_big", b"z" * 2048, cost_bytes=2048)
+        self.assertIsNone(byte_cache.get("too_big"))
+
+    def test_allocator_and_lazy_stdlib_imports(self) -> None:
+        configure_low_ram_allocator()
+        self.assertEqual(gc.get_threshold()[:2], (250, 5))
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-OO",
+                "-c",
+                (
+                    "import sys; from pathlib import Path; "
+                    "import dex_manager.core.vfs, dex_manager.core.archives, dex_manager.core.metadata, "
+                    "dex_manager.core.bookmarks, dex_manager.core.custom_actions, dex_manager.core.font_resolver; "
+                    "assert dex_manager.core.metadata.guess_mime_type(Path('demo.py')) == 'text/x-python'; "
+                    "assert dex_manager.core.metadata.guess_mime_type(Path('photo.png')) == 'image/png'; "
+                    "assert 'ftplib' not in sys.modules; "
+                    "assert 'tarfile' not in sys.modules; "
+                    "assert 'zipfile' not in sys.modules; "
+                    "assert 'configparser' not in sys.modules; "
+                    "assert 'mimetypes' not in sys.modules; "
+                    "assert 'xml.etree.ElementTree' not in sys.modules"
+                ),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_rss_telemetry_and_trim(self) -> None:
         rss = get_rss_bytes()

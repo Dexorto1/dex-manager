@@ -10,9 +10,10 @@ from __future__ import annotations
 import math
 from functools import lru_cache
 from pathlib import Path
+from typing import Optional
 
 from PyQt5.QtCore import QPointF, QRectF, QSize, Qt
-from PyQt5.QtGui import QBrush, QColor, QIcon, QImageReader, QPainter, QPainterPath, QPen, QPixmap
+from PyQt5.QtGui import QBrush, QColor, QIcon, QImageReader, QPainter, QPainterPath, QPen, QPixmap, QPixmapCache
 
 from ..core.archives import is_archive_path
 from ..core.memory import BoundedCache
@@ -35,11 +36,108 @@ CODE_SUFFIXES = {
 }
 DOC_SUFFIXES = {".pdf", ".doc", ".docx", ".odt", ".txt", ".rtf", ".csv", ".xlsx", ".pptx"}
 
-_THUMB_CACHE: BoundedCache[tuple[str, int, int], QIcon] = BoundedCache(max_items=48)
+_THUMB_CACHE: BoundedCache[tuple[str, int, int], QIcon] = BoundedCache(
+    max_items=48,
+    max_bytes=2 * 1024 * 1024,
+)
+_LARGE_ICON_CACHE: BoundedCache[tuple[str, int], QIcon] = BoundedCache(
+    max_items=6,
+    max_bytes=768 * 1024,
+)
+_APP_ICON_REF: Optional[QIcon] = None
+
+
+def _paint_app_logo_pixmap(size: int = 128) -> QPixmap:
+    pm, p = _base_canvas(size)
+    s = float(size)
+    # Matte black squircle tile with dark blue rim
+    tile = QPainterPath()
+    pad = s * (12.0 / 256.0)
+    tile.addRoundedRect(QRectF(pad, pad, s - 2 * pad, s - 2 * pad), s * 0.21, s * 0.21)
+    p.fillPath(tile, _BLACK)
+    p.setPen(QPen(_NAVY_LIGHT, max(1.2, s * 0.02)))
+    p.drawPath(tile)
+
+    # Folder back flap + top tab
+    back_tab = QPainterPath()
+    back_tab.addRoundedRect(QRectF(s * 0.17, s * 0.20, s * 0.34, s * 0.24), s * 0.07, s * 0.07)
+    p.fillPath(back_tab, _NAVY_LIGHT)
+    back_body = QPainterPath()
+    back_body.addRoundedRect(QRectF(s * 0.17, s * 0.29, s * 0.66, s * 0.50), s * 0.085, s * 0.085)
+    p.fillPath(back_body, _NAVY_LIGHT)
+
+    # Crisp white inner sheet
+    sheet = QPainterPath()
+    sheet.addRoundedRect(QRectF(s * 0.24, s * 0.31, s * 0.52, s * 0.14), s * 0.027, s * 0.027)
+    p.fillPath(sheet, _WHITE)
+
+    # Front dark blue cover + white hairline outline
+    front = QPainterPath()
+    front.addRoundedRect(QRectF(s * 0.17, s * 0.36, s * 0.66, s * 0.44), s * 0.085, s * 0.085)
+    p.fillPath(front, _NAVY)
+    p.setPen(QPen(_WHITE, max(1.0, s * 0.016)))
+    p.drawPath(front)
+
+    # Subtle matte dark-red corner badge
+    badge = QPainterPath()
+    r_b = s * 0.06
+    badge.addEllipse(QRectF(s * 0.71 - r_b, s * 0.67 - r_b, r_b * 2, r_b * 2))
+    p.fillPath(badge, _RED)
+    p.setPen(QPen(_WHITE, max(1.0, s * 0.014)))
+    p.drawPath(badge)
+
+    p.end()
+    return pm
+
+
+def get_app_icon() -> QIcon:
+    """Load the official Dex Manager PNG icon first (avoiding QtSvg/icon-theme overhead)."""
+    global _APP_ICON_REF
+    if _APP_ICON_REF is not None:
+        return _APP_ICON_REF
+
+    icon = QIcon()
+    repo_assets = Path(__file__).resolve().parents[3] / "assets"
+    png_candidates = (
+        repo_assets / "dex-manager.png",
+        Path.home() / ".local" / "share" / "icons" / "hicolor" / "256x256" / "apps" / "dex-manager.png",
+        Path("/usr/local/share/icons/hicolor/256x256/apps/dex-manager.png"),
+        Path("/usr/share/icons/hicolor/256x256/apps/dex-manager.png"),
+    )
+    for cand in png_candidates:
+        try:
+            if cand.is_file():
+                icon.addFile(str(cand))
+                break
+        except OSError:
+            continue
+
+    if icon.isNull():
+        svg_candidates = (
+            repo_assets / "dex-manager.svg",
+            Path.home() / ".local" / "share" / "icons" / "hicolor" / "scalable" / "apps" / "dex-manager.svg",
+            Path("/usr/local/share/icons/hicolor/scalable/apps/dex-manager.svg"),
+            Path("/usr/share/icons/hicolor/scalable/apps/dex-manager.svg"),
+        )
+        for cand in svg_candidates:
+            try:
+                if cand.is_file():
+                    icon.addFile(str(cand))
+                    break
+            except OSError:
+                continue
+
+    if icon.isNull():
+        icon.addPixmap(_paint_app_logo_pixmap(48))
+
+    _APP_ICON_REF = icon
+    return icon
 
 
 def clear_thumbnail_cache() -> None:
     _THUMB_CACHE.clear()
+    _LARGE_ICON_CACHE.clear()
+    QPixmapCache.clear()
 
 
 def _base_canvas(size: int) -> tuple[QPixmap, QPainter]:
@@ -50,9 +148,25 @@ def _base_canvas(size: int) -> tuple[QPixmap, QPainter]:
     return pm, painter
 
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=32)
+def _render_small_vector_icon(kind: str, size: int) -> QIcon:
+    return _paint_vector_icon(kind, size)
+
+
 def get_vector_icon(kind: str, size: int = 32) -> QIcon:
-    """Render a clean, lightweight 4-color vector icon for the given semantic kind."""
+    """Render a clean, lightweight 4-color vector icon with strictly bounded RAM cache."""
+    if size <= 48:
+        return _render_small_vector_icon(kind, size)
+    key = (kind, size)
+    cached = _LARGE_ICON_CACHE.get(key)
+    if cached is not None:
+        return cached
+    icon = _paint_vector_icon(kind, size)
+    _LARGE_ICON_CACHE.put(key, icon, cost_bytes=size * size * 4)
+    return icon
+
+
+def _paint_vector_icon(kind: str, size: int = 32) -> QIcon:
     pm, p = _base_canvas(size)
     s = float(size)
     pad = s * 0.12
@@ -164,19 +278,38 @@ def get_vector_icon(kind: str, size: int = 32) -> QIcon:
     return QIcon(pm)
 
 
-def load_scaled_pixmap(path: Path, max_w: int, max_h: int) -> tuple[QPixmap, int, int]:
+def load_scaled_pixmap(
+    path: Path,
+    max_w: int,
+    max_h: int,
+    *,
+    max_source_pixels: Optional[int] = None,
+) -> tuple[QPixmap, int, int]:
     """Decode image directly at target size via QImageReader to avoid full-res RAM spikes."""
     reader = QImageReader(str(path))
     reader.setAutoTransform(True)
     orig = reader.size()
     orig_w, orig_h = orig.width(), orig.height()
+    if (
+        max_source_pixels is not None
+        and orig.isValid()
+        and orig_w > 0
+        and orig_h > 0
+        and (orig_w * orig_h) > max_source_pixels
+        and path.suffix.lower() not in (".jpg", ".jpeg")
+    ):
+        return QPixmap(), orig_w, orig_h
     if orig.isValid() and (orig_w > max_w or orig_h > max_h):
         scaled_sz = orig.scaled(QSize(max_w, max_h), Qt.KeepAspectRatio)
         reader.setScaledSize(scaled_sz)
     img = reader.read()
     if img.isNull():
         return QPixmap(), 0, 0
-    return QPixmap.fromImage(img), max(orig_w, img.width()), max(orig_h, img.height())
+    pm = QPixmap.fromImage(img)
+    actual_w = max(orig_w, img.width())
+    actual_h = max(orig_h, img.height())
+    del img
+    return pm, actual_w, actual_h
 
 
 def icon_for_path(
@@ -198,14 +331,24 @@ def icon_for_path(
         try:
             st = path.stat()
             if path.is_file() and st.st_size <= max_thumb_bytes:
-                cache_key = (str(path), int(st.st_mtime), size)
+                thumb_px = min(size, 56)
+                cache_key = (str(path), int(st.st_mtime), thumb_px)
                 cached = _THUMB_CACHE.get(cache_key)
                 if cached is not None:
                     return cached
-                pm, _, _ = load_scaled_pixmap(path, size, size)
+                pm, _, _ = load_scaled_pixmap(
+                    path,
+                    thumb_px,
+                    thumb_px,
+                    max_source_pixels=8_000_000,
+                )
                 if not pm.isNull():
                     ic = QIcon(pm)
-                    _THUMB_CACHE.put(cache_key, ic)
+                    _THUMB_CACHE.put(
+                        cache_key,
+                        ic,
+                        cost_bytes=max(1, pm.width() * pm.height() * 4),
+                    )
                     return ic
         except OSError:
             pass

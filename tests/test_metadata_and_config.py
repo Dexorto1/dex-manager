@@ -64,6 +64,26 @@ class TestMetadataAndConfig(unittest.TestCase):
             self.assertEqual(reloaded.get_emblems(target), [])
             self.assertEqual(reloaded.get_note(target), "")
 
+    def test_dynamic_scroll_scaling_by_folder_size(self) -> None:
+        from dex_manager.core.config import compute_detail_icon_size, compute_scroll_step_px
+
+        detail_h = compute_detail_icon_size(32) + 8
+        small = compute_scroll_step_px(20, detail_h, "details")
+        med = compute_scroll_step_px(250, detail_h, "details")
+        large = compute_scroll_step_px(2000, detail_h, "details")
+        huge = compute_scroll_step_px(15000, detail_h, "details")
+        self.assertGreaterEqual(small, 72)
+        self.assertLess(small, med)
+        self.assertLess(med, large)
+        self.assertLess(large, huge)
+        self.assertLessEqual(huge, 560)
+
+        icon_small = compute_scroll_step_px(120, 76, "icons")
+        icon_zoomed = compute_scroll_step_px(120, 200, "icons")
+        self.assertGreater(icon_zoomed, icon_small)
+        self.assertGreaterEqual(compute_scroll_step_px(0, 8, "details"), 72)
+        self.assertLessEqual(compute_scroll_step_px(10_000_000, 400, "icons"), 560)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import getpass
 from pathlib import Path
 from typing import Any, Optional
 
-from PyQt5.QtCore import QDir, QModelIndex, QSize, Qt, pyqtSignal
+from PyQt5.QtCore import QDir, QFileSystemWatcher, QModelIndex, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtWidgets import (
     QFileSystemModel,
     QFrame,
@@ -13,6 +14,7 @@ from PyQt5.QtWidgets import (
     QInputDialog,
     QLabel,
     QMenu,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -31,8 +33,8 @@ from ..core.bookmarks import (
 )
 from ..core.fs_ops import format_size
 from ..core.memory import trim_process_memory
-from ..core.mounts import MountDevice, eject_device, list_mounted_devices, unmount_device
-from ..core.trash import empty_trash, list_trash
+from ..core.mounts import MountDevice, eject_device, list_mounted_devices, mount_device, unmount_device
+from ..core.trash import count_trash_items, empty_trash
 from ..core.vfs import list_rclone_remotes
 from .icons import get_vector_icon
 
@@ -91,6 +93,7 @@ class SidebarDivision(QFrame):
         self._places_scroll.setObjectName("SidebarScroll")
         self._places_scroll.setWidgetResizable(True)
         self._places_scroll.setFrameShape(QFrame.NoFrame)
+        self._places_scroll.verticalScrollBar().setSingleStep(42)
         self._places_container = QWidget()
         self._places_container.setObjectName("SidebarScrollBody")
         self._places_layout = QVBoxLayout(self._places_container)
@@ -103,7 +106,32 @@ class SidebarDivision(QFrame):
         self._tree_model: Optional[QFileSystemModel] = None
         self._tree: Optional[QTreeView] = None
 
+        # Auto-refresh mounted/unmounted drives & USB pendrives on hotplug
+        self._dev_refresh_timer = QTimer(self)
+        self._dev_refresh_timer.setSingleShot(True)
+        self._dev_refresh_timer.timeout.connect(self.refresh)
+        self._mount_watcher = QFileSystemWatcher(self)
+        self._setup_mount_watcher()
+        self._mount_watcher.directoryChanged.connect(lambda _p: self._dev_refresh_timer.start(350))
+
         self.refresh()
+
+    def _setup_mount_watcher(self) -> None:
+        user = getpass.getuser()
+        candidates = (
+            Path("/media"),
+            Path("/media") / user,
+            Path("/run/media"),
+            Path("/run/media") / user,
+            Path("/mnt"),
+            Path("/dev/disk/by-uuid"),
+        )
+        for p in candidates:
+            try:
+                if p.is_dir():
+                    self._mount_watcher.addPath(str(p))
+            except OSError:
+                continue
 
     def _ensure_tree_widget(self) -> None:
         if self._tree is not None:
@@ -254,7 +282,7 @@ class SidebarDivision(QFrame):
         # 2. Virtual Library
         self._add_section_header("LIBRARY")
         try:
-            trash_count = len(list_trash())
+            trash_count = count_trash_items()
         except Exception:
             trash_count = 0
         for vp in get_virtual_places():
@@ -332,19 +360,43 @@ class SidebarDivision(QFrame):
 
         top = QHBoxLayout()
         top.setSpacing(4)
-        btn = QPushButton(dev.label)
+        if dev.is_mounted:
+            btn_text = dev.label
+            mnt_str = str(dev.mountpoint)
+            is_active = "true" if mnt_str == self._current_location else "false"
+            free_str = format_size(dev.free_bytes) if dev.total_bytes > 0 else ""
+            tip = f"{dev.device} ({dev.fstype})\nMount: {mnt_str}" + (
+                f"\n{free_str} free ({dev.usage_percent:.0f}% used)" if free_str else ""
+            )
+        else:
+            sz_str = format_size(dev.total_bytes) if dev.total_bytes > 0 else dev.fstype
+            btn_text = f"{dev.label} ({sz_str})"
+            is_active = "false"
+            tip = f"{dev.device} ({dev.fstype})\nSize: {sz_str}\nUnmounted — click to mount and open"
+
+        btn = QPushButton(btn_text)
         btn.setObjectName("SidebarItem")
-        btn.setProperty("activePlace", "true" if str(dev.mountpoint) == self._current_location else "false")
+        btn.setProperty("activePlace", is_active)
         btn.setIcon(get_vector_icon("usb" if dev.is_removable else "drive", 14))
         btn.setIconSize(QSize(14, 14))
         btn.setFixedHeight(26)
-        self._place_buttons.append((str(dev.mountpoint), btn))
-        free_str = format_size(dev.free_bytes) if dev.total_bytes > 0 else ""
-        btn.setToolTip(f"{dev.device} ({dev.fstype})\nMount: {dev.mountpoint}" + (f"\n{free_str} free ({dev.usage_percent:.0f}% used)" if free_str else ""))
-        btn.clicked.connect(lambda: self.locationSelected.emit(str(dev.mountpoint)))
+        btn.setToolTip(tip)
+        btn.clicked.connect(lambda _=False, d=dev: self._activate_device(d, target="current"))
+        btn.setContextMenuPolicy(Qt.CustomContextMenu)
+        btn.customContextMenuRequested.connect(lambda pos, d=dev, w=btn: self._device_menu(d, w, pos))
+        if dev.is_mounted and str(dev.mountpoint):
+            self._place_buttons.append((str(dev.mountpoint), btn))
         top.addWidget(btn, 1)
 
-        if str(dev.mountpoint) != "/":
+        if not dev.is_mounted:
+            mnt_btn = QToolButton()
+            mnt_btn.setObjectName("GhostButton")
+            mnt_btn.setFixedSize(22, 22)
+            mnt_btn.setText("▸")
+            mnt_btn.setToolTip(f"Mount {dev.label}")
+            mnt_btn.clicked.connect(lambda _=False, d=dev: self._activate_device(d, target="current"))
+            top.addWidget(mnt_btn)
+        elif str(dev.mountpoint) != "/":
             ej = QToolButton()
             ej.setObjectName("GhostButton")
             ej.setFixedSize(22, 22)
@@ -355,7 +407,7 @@ class SidebarDivision(QFrame):
 
         lay.addLayout(top)
 
-        if dev.total_bytes > 0:
+        if dev.is_mounted and dev.total_bytes > 0:
             bar = QProgressBar()
             bar.setMaximum(100)
             bar.setValue(int(round(dev.usage_percent)))
@@ -365,6 +417,48 @@ class SidebarDivision(QFrame):
             lay.addWidget(bar)
 
         return row_box
+
+    def _activate_device(self, dev: MountDevice, *, target: str = "current") -> None:
+        if dev.is_mounted and str(dev.mountpoint):
+            loc = str(dev.mountpoint)
+        else:
+            self.statusMessage.emit(f"Mounting {dev.label}...")
+            ok, mnt_path, msg = mount_device(dev)
+            self.statusMessage.emit(msg)
+            if not ok or mnt_path is None:
+                QMessageBox.warning(self, "Mount Drive Error", msg)
+                return
+            loc = str(mnt_path)
+            QTimer.singleShot(50, self.refresh)
+
+        if target == "new_tab":
+            self.openInNewTabRequested.emit(loc)
+        elif target == "other_pane":
+            self.openInOtherPaneRequested.emit(loc)
+        else:
+            self.locationSelected.emit(loc)
+
+    def _device_menu(self, dev: MountDevice, anchor: QWidget, pos: Any) -> None:
+        menu = QMenu(self)
+        open_lbl = "Open" if dev.is_mounted else "Mount && Open"
+        menu.addAction(open_lbl, lambda: self._activate_device(dev, target="current"))
+        menu.addAction("Open in New Tab", lambda: self._activate_device(dev, target="new_tab"))
+        menu.addAction("Open in Other Pane", lambda: self._activate_device(dev, target="other_pane"))
+        if dev.is_mounted and str(dev.mountpoint) != "/":
+            menu.addSeparator()
+            menu.addAction(
+                "Unmount",
+                lambda: self._handle_unmount(dev),
+            )
+            if dev.is_removable:
+                menu.addAction("Safely Eject", lambda: self._handle_eject(dev))
+        menu.exec_(anchor.mapToGlobal(pos))
+
+    def _handle_unmount(self, dev: MountDevice) -> None:
+        ok, msg = unmount_device(dev)
+        self.statusMessage.emit(msg)
+        if ok:
+            self.refresh()
 
     def _handle_eject(self, dev: MountDevice) -> None:
         ok, msg = eject_device(dev) if dev.is_removable else unmount_device(dev)

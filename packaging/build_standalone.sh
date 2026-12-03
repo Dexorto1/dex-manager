@@ -20,7 +20,7 @@ if __name__ == "__main__":
     sys.exit(main())
 EOF
 
-python3 -O -m zipapp "$STAGE" -o "$OUT_BIN" -p "/usr/bin/env python3" -c
+python3 -OO -m zipapp "$STAGE" -o "$OUT_BIN" -p "/usr/bin/env python3" -c
 chmod +x "$OUT_BIN"
 rm -rf "$STAGE"
 echo "[✓] Built standalone executable $OUT_BIN"

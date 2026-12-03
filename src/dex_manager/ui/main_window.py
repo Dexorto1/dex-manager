@@ -10,7 +10,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Optional
 
-from PyQt5.QtCore import QMimeData, Qt, QUrl, pyqtSignal
+from PyQt5.QtCore import QMimeData, Qt, QTimer, QUrl, pyqtSignal
 from PyQt5.QtGui import QFont, QKeySequence
 from PyQt5.QtWidgets import (
     QApplication,
@@ -31,10 +31,8 @@ from PyQt5.QtWidgets import (
 )
 
 from .. import __app_name__, __display_name__, __version__
-from ..core.archives import extract_archive, is_archive_path
 from ..core.bookmarks import BookmarkStore, StarredStore, get_xdg_user_places
 from ..core.config import DEFAULT_ICON_SIZE, MAX_ICON_SIZE, MIN_ICON_SIZE, ZOOM_STEP, AppConfig
-from ..core.custom_actions import CustomActionManager
 from ..core.font_resolver import FontSpec, detect_monospace_font, detect_thunar_font
 from ..core.fs_ops import (
     FileEntry,
@@ -49,29 +47,16 @@ from ..core.fs_ops import (
 )
 from ..core.memory import format_rss_mib, trim_process_memory
 from ..core.metadata import (
-    AVAILABLE_EMBLEMS,
     MetadataStore,
-    find_desktop_apps,
     guess_mime_type,
-    launch_desktop_app,
     launch_external_terminal,
     open_with_system_default,
 )
 from ..core.mounts import get_filesystem_space
 from ..core.theme import build_qpalette, build_stylesheet, get_palette
-from ..core.trash import delete_trash_item, empty_trash, restore_trash_item, trash_item
 from ..core.undo import UndoManager, UndoRecord
-from ..core.vfs import (
-    cloud_download_file,
-    cloud_upload_file,
-    download_url_to_dir,
-    ftp_delete,
-    ftp_download_file,
-    ftp_mkdir,
-    ftp_upload_file,
-    is_vfs_uri,
-)
-from .icons import get_vector_icon
+from ..core.vfs import is_vfs_uri
+from .icons import clear_thumbnail_cache, get_app_icon
 from .pane import FilePane
 from .sidebar import SidebarDivision
 from .toolbar import HeaderToolbar
@@ -94,14 +79,20 @@ class MainWindow(QMainWindow):
         self._starred = StarredStore()
         self._metadata = MetadataStore()
         self._undo = UndoManager()
-        self._custom_actions = CustomActionManager()
+        self._custom_actions_store: Any = None
         self._clipboard_mode: str = "copy"  # "copy" | "cut"
         self._clipboard_paths: list[Path] = []
         self._initial_paths: Optional[list[str]] = initial_paths
-        self._op_log_buffer: deque[str] = deque(maxlen=60)
+        self._op_log_buffer: deque[str] = deque(maxlen=40)
+        self._theme_initialized: bool = False
+        self._cached_ui_font: Optional[FontSpec] = None
+        self._cached_mono_font: Optional[FontSpec] = None
+        self._idle_trim_timer = QTimer(self)
+        self._idle_trim_timer.setSingleShot(True)
+        self._idle_trim_timer.timeout.connect(self._run_idle_trim)
 
         self.setWindowTitle(f"{__display_name__}")
-        self.setWindowIcon(get_vector_icon("folder", 64))
+        self.setWindowIcon(get_app_icon())
         self.setWindowFlags(Qt.Window)
         self.setAttribute(Qt.WA_DeleteOnClose, True)
         self.resize(self._config.window_width, self._config.window_height)
@@ -404,6 +395,7 @@ class MainWindow(QMainWindow):
             self._config.open_tabs_right = self.right_pane.tab_locations()
             if self._active_pane is self.right_pane:
                 self._set_active_pane(self.left_pane)
+            self.right_pane.cleanup()
             self.right_pane.setParent(None)
             self.right_pane.deleteLater()
             self.right_pane = None
@@ -514,16 +506,34 @@ class MainWindow(QMainWindow):
             self.toolbar.btn_split.setChecked(True)
         self._set_active_pane(self.inactive_pane())
 
-    def apply_theme_and_font(self) -> None:
+    def apply_theme_and_font(self, *, force_font_refresh: bool = False) -> None:
         if self._config.match_thunar_font:
-            ui_font = detect_thunar_font()
+            if force_font_refresh or self._cached_ui_font is None:
+                self._cached_ui_font = detect_thunar_font()
+            ui_font = self._cached_ui_font
         else:
             ui_font = FontSpec(
                 family=self._config.custom_font_family,
                 size=self._config.custom_font_size,
                 source="custom",
             )
-        mono_font = detect_monospace_font()
+            self._cached_ui_font = ui_font
+
+        if self._cached_mono_font is None:
+            need_mono = (
+                force_font_refresh
+                or self._config.show_inspector
+                or self._config.show_bottom_drawer
+            )
+            self._cached_mono_font = (
+                detect_monospace_font()
+                if need_mono
+                else FontSpec("DejaVu Sans Mono", 10.0, source="lazy")
+            )
+        elif force_font_refresh:
+            self._cached_mono_font = detect_monospace_font()
+        mono_font = self._cached_mono_font
+
         palette = get_palette(self._config.theme_variant)
         qss = build_stylesheet(palette, ui_font, mono_font, radius=self._config.corner_radius)
         app = QApplication.instance()
@@ -542,23 +552,25 @@ class MainWindow(QMainWindow):
                 if self.right_pane is not None:
                     self.right_pane.set_active(self._active_pane is self.right_pane)
                 self.sidebar.sync_location(self.active_pane().current_location())
-                for widget in (
-                    self.sidebar,
-                    self.toolbar,
-                    self.statusBar(),
-                    self.inspector,
-                    self.bottom_drawer,
-                    *self.sidebar.findChildren(QWidget),
-                    *self.toolbar.breadcrumbs.findChildren(QToolButton),
-                ):
-                    if widget is not None:
-                        widget.style().unpolish(widget)
-                        widget.style().polish(widget)
+                if self._theme_initialized:
+                    for widget in (
+                        self.sidebar,
+                        self.toolbar,
+                        self.statusBar(),
+                        self.inspector,
+                        self.bottom_drawer,
+                        *self.sidebar.findChildren(QWidget),
+                        *self.toolbar.breadcrumbs.findChildren(QToolButton),
+                    ):
+                        if widget is not None:
+                            widget.style().unpolish(widget)
+                            widget.style().polish(widget)
             finally:
                 self.setUpdatesEnabled(True)
                 self.update()
                 if self.isVisible():
                     self.repaint()
+                self._theme_initialized = True
         self._lbl_font_badge.setText(f"Font: {ui_font.family} {ui_font.size:g}pt")
 
     def _quick_toggle_theme(self) -> None:
@@ -591,9 +603,24 @@ class MainWindow(QMainWindow):
         self._update_status_counts(pane.selected_entries())
         self._update_undo_actions()
 
+    def _get_custom_actions(self) -> Any:
+        if self._custom_actions_store is None:
+            from ..core.custom_actions import CustomActionManager
+
+            self._custom_actions_store = CustomActionManager()
+        return self._custom_actions_store
+
+    def _run_idle_trim(self) -> None:
+        trim_process_memory()
+        self._lbl_font_badge.setToolTip(format_rss_mib())
+
+    def _schedule_idle_trim(self) -> None:
+        self._idle_trim_timer.start(600)
+
     def _on_pane_location_changed(self, pane: FilePane, _loc: str) -> None:
         if pane is self._active_pane:
             self._sync_ui_from_active_pane()
+        self._schedule_idle_trim()
 
     def _on_pane_selection_changed(self, pane: FilePane, entries: list[FileEntry]) -> None:
         if pane is not self._active_pane:
@@ -606,10 +633,8 @@ class MainWindow(QMainWindow):
 
     def _update_status_counts(self, selected: list[FileEntry]) -> None:
         pane = self.active_pane()
-        all_entries = pane.model.entries()
-        dirs = sum(1 for e in all_entries if e.is_dir)
-        files = len(all_entries) - dirs
-        self._lbl_items.setText(f"{len(all_entries)} items ({dirs} folders, {files} files)")
+        total_items, dirs, files = pane.model.entry_counts()
+        self._lbl_items.setText(f"{total_items} items ({dirs} folders, {files} files)")
 
         if selected:
             sel_sz = sum(e.size for e in selected if not e.is_dir)
@@ -625,6 +650,7 @@ class MainWindow(QMainWindow):
             self._lbl_space.setText("")
 
     def _trim_memory_now(self) -> None:
+        clear_thumbnail_cache()
         trim_process_memory()
         self._show_status(f"Memory trimmed ({format_rss_mib()}).")
 
@@ -637,6 +663,7 @@ class MainWindow(QMainWindow):
     def _set_view_mode(self, mode: str) -> None:
         self.active_pane().set_view_mode(mode)
         self.toolbar.set_view_mode(mode)
+        self._schedule_idle_trim()
 
     def _toggle_hidden_files(self, checked: bool) -> None:
         self.active_pane().set_show_hidden(checked)
@@ -964,6 +991,8 @@ class MainWindow(QMainWindow):
             return
 
         def _run(_res: Any, cb: Any, _pe: Any, ce: Any) -> list[str]:
+            from ..core.vfs import cloud_upload_file, ftp_upload_file
+
             uploaded = []
             for f in files:
                 if ce.is_set():
@@ -1005,6 +1034,8 @@ class MainWindow(QMainWindow):
         url_str = url.strip()
 
         def _run_url(_res: Any, cb: Any, _pe: Any, ce: Any) -> Path:
+            from ..core.vfs import download_url_to_dir
+
             return download_url_to_dir(url_str, dest_dir, on_progress=cb, cancel_event=ce)
 
         ok_dl, out_p = self._run_transfer_job("Downloading File", f"Downloading {url_str}", _run_url)
@@ -1014,6 +1045,8 @@ class MainWindow(QMainWindow):
 
     def _download_vfs_entries(self, entries: list[FileEntry], dest_dir: Path) -> None:
         def _run_dl(_res: Any, cb: Any, _pe: Any, ce: Any) -> list[Path]:
+            from ..core.vfs import cloud_download_file, ftp_download_file
+
             outs = []
             for e in entries:
                 if ce.is_set():
@@ -1040,6 +1073,8 @@ class MainWindow(QMainWindow):
         if ok and name.strip():
             try:
                 if loc.startswith(("ftp://", "ftps://")):
+                    from ..core.vfs import ftp_mkdir
+
                     ftp_mkdir(f"{loc.rstrip('/')}/{name.strip()}")
                     self._reload_all_panes()
                     return
@@ -1103,6 +1138,8 @@ class MainWindow(QMainWindow):
                 self, "Delete Remote Items", f"Delete {len(entries)} remote item(s)?", QMessageBox.Yes | QMessageBox.No
             )
             if ans == QMessageBox.Yes:
+                from ..core.vfs import ftp_delete
+
                 for e in entries:
                     try:
                         ftp_delete(e.target_str, is_dir=e.is_dir)
@@ -1119,6 +1156,8 @@ class MainWindow(QMainWindow):
             )
             if ans != QMessageBox.Yes:
                 return
+        from ..core.trash import trash_item
+
         names: list[str] = []
         pairs: list[tuple[Path, Path]] = []
         for e in entries:
@@ -1143,6 +1182,8 @@ class MainWindow(QMainWindow):
             if ans != QMessageBox.Yes:
                 return
         if pane.current_location() == "trash://":
+            from ..core.trash import delete_trash_item
+
             for e in entries:
                 t = pane.model.trash_item_for(e.path)
                 if t:
@@ -1155,6 +1196,8 @@ class MainWindow(QMainWindow):
         pane = self.active_pane()
         if pane.current_location() != "trash://":
             return
+        from ..core.trash import restore_trash_item
+
         for e in pane.selected_entries():
             t = pane.model.trash_item_for(e.path)
             if t:
@@ -1169,6 +1212,8 @@ class MainWindow(QMainWindow):
             QMessageBox.Yes | QMessageBox.No,
         )
         if ans == QMessageBox.Yes:
+            from ..core.trash import empty_trash
+
             count = empty_trash()
             self._show_status(f"Emptied Trash ({count} item(s) removed).")
             self._reload_all_panes()
@@ -1234,6 +1279,8 @@ class MainWindow(QMainWindow):
                     menu.addAction("Open in Other Pane", lambda: self._open_in_other_pane(str(e.path)))
                 m_ow = menu.addMenu("Open With")
                 mime = "inode/directory" if e.is_dir else guess_mime_type(e.path)
+                from ..core.metadata import find_desktop_apps, launch_desktop_app
+
                 for app in find_desktop_apps(mime_type=mime, limit=14):
                     m_ow.addAction(app.name, lambda _=False, a=app, p=e.path: launch_desktop_app(a, [p]))
                 m_ow.addSeparator()
@@ -1268,6 +1315,8 @@ class MainWindow(QMainWindow):
             menu.addAction("Bulk Rename (Shift+F2)...", self._open_bulk_rename)
 
             # Archive operations
+            from ..core.archives import is_archive_path
+
             if len(entries) == 1 and is_archive_path(entries[0].path):
                 menu.addAction("Extract Here", self._extract_selected_here)
                 menu.addAction("Extract To Subfolder", lambda: self._extract_selected_to_subfolder(entries[0].path))
@@ -1284,13 +1333,15 @@ class MainWindow(QMainWindow):
                     "Remove Star" if starred else "Star / Pin Item",
                     lambda: (self._starred.toggle(entries[0].path), self._reload_all_panes()),
                 )
+            from ..core.metadata import AVAILABLE_EMBLEMS
+
             m_emb = menu.addMenu("Emblems")
             for k, (lbl, _) in AVAILABLE_EMBLEMS.items():
                 m_emb.addAction(lbl, lambda _=False, ek=k: self._toggle_emblem_batch(entries, ek))
 
             # Thunar Custom Actions
             paths = [e.path for e in entries]
-            matched_actions = self._custom_actions.matching_for(paths)
+            matched_actions = self._get_custom_actions().matching_for(paths)
             if matched_actions:
                 m_ca = menu.addMenu("Custom Actions")
                 for ca in matched_actions:
@@ -1357,7 +1408,7 @@ class MainWindow(QMainWindow):
     def _run_custom_action(self, action: Any, paths: list[Path]) -> None:
         loc = self.active_pane().current_location()
         cwd = Path(loc) if Path(loc).is_dir() else Path.home()
-        self._custom_actions.run_action(action, paths, cwd=cwd)
+        self._get_custom_actions().run_action(action, paths, cwd=cwd)
         self._show_status(f"Executed custom action: {action.name}")
 
     def _copy_paths_to_clipboard(self) -> None:
@@ -1416,7 +1467,7 @@ class MainWindow(QMainWindow):
     def _open_custom_actions(self) -> None:
         from .dialogs.custom_actions import CustomActionsDialog
 
-        dlg = CustomActionsDialog(self._custom_actions, self)
+        dlg = CustomActionsDialog(self._get_custom_actions(), self)
         dlg.exec_()
         dlg.deleteLater()
         trim_process_memory()
@@ -1431,11 +1482,12 @@ class MainWindow(QMainWindow):
         trim_process_memory()
 
     def _on_prefs_applied(self) -> None:
-        self.apply_theme_and_font()
+        self.apply_theme_and_font(force_font_refresh=True)
         self.left_pane.proxy.folders_first = self._config.folders_first
         if self.right_pane is not None:
             self.right_pane.proxy.folders_first = self._config.folders_first
         self._reload_all_panes()
+        self._schedule_idle_trim()
 
     def _open_compress(self) -> None:
         entries = self.active_pane().selected_entries()
@@ -1455,6 +1507,8 @@ class MainWindow(QMainWindow):
         trim_process_memory()
 
     def _extract_selected_here(self) -> None:
+        from ..core.archives import extract_archive, is_archive_path
+
         for e in self.active_pane().selected_entries():
             if is_archive_path(e.path):
                 try:
@@ -1465,6 +1519,8 @@ class MainWindow(QMainWindow):
         self._reload_all_panes()
 
     def _extract_selected_to_subfolder(self, arc: Path) -> None:
+        from ..core.archives import extract_archive
+
         try:
             dest = arc.parent / arc.stem
             extract_archive(arc, dest)
@@ -1582,6 +1638,7 @@ class MainWindow(QMainWindow):
         )
 
     def closeEvent(self, event: Any) -> None:
+        self._idle_trim_timer.stop()
         self._config.window_maximized = self.isMaximized()
         if not self.isMaximized():
             self._config.window_width = self.width()
@@ -1590,5 +1647,12 @@ class MainWindow(QMainWindow):
         if self.right_pane is not None:
             self._config.open_tabs_right = self.right_pane.tab_locations()
         self._config.save()
+        self.left_pane.cleanup()
+        if self.right_pane is not None:
+            self.right_pane.cleanup()
+        self._release_inspector()
+        self._release_bottom_drawer()
+        clear_thumbnail_cache()
+        trim_process_memory()
         self.windowClosed.emit(self)
         super().closeEvent(event)

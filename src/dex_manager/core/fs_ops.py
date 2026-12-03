@@ -5,6 +5,7 @@ from __future__ import annotations
 import grp
 import os
 import pwd
+import re
 import shutil
 import stat
 import threading
@@ -150,14 +151,56 @@ def scan_directory(
     show_hidden: bool = False,
     count_dir_items: bool = False,
 ) -> list[FileEntry]:
-    """Scan a directory and return FileEntry objects."""
+    """Scan a directory via os.scandir reusing dentry stat info cleanly."""
     entries: list[FileEntry] = []
     with os.scandir(directory) as it:
         for dirent in it:
-            if not show_hidden and dirent.name.startswith("."):
+            name = dirent.name
+            if not show_hidden and name.startswith("."):
                 continue
             try:
-                entries.append(inspect_entry(Path(dirent.path), count_dir_items=count_dir_items))
+                st_link = dirent.stat(follow_symlinks=False)
+                is_sym = stat.S_ISLNK(st_link.st_mode)
+                target: Optional[str] = None
+                st_eff = st_link
+                p = Path(dirent.path)
+                if is_sym:
+                    try:
+                        target = os.readlink(dirent.path)
+                    except OSError:
+                        target = None
+                    try:
+                        st_eff = dirent.stat(follow_symlinks=True)
+                    except OSError:
+                        st_eff = st_link
+                is_dir = stat.S_ISDIR(st_eff.st_mode)
+                is_exec = (not is_dir) and bool(st_eff.st_mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH))
+                item_count: Optional[int] = None
+                if is_dir and count_dir_items:
+                    try:
+                        with os.scandir(dirent.path) as sub_it:
+                            item_count = sum(1 for _ in sub_it)
+                    except OSError:
+                        item_count = None
+                entries.append(
+                    FileEntry(
+                        path=p,
+                        name=name or dirent.path,
+                        is_dir=is_dir,
+                        is_symlink=is_sym,
+                        is_hidden=name.startswith("."),
+                        is_executable=is_exec,
+                        size=0 if is_dir else st_eff.st_size,
+                        mtime=st_eff.st_mtime,
+                        ctime=st_eff.st_ctime,
+                        atime=st_eff.st_atime,
+                        mode=st_eff.st_mode,
+                        uid=st_eff.st_uid,
+                        gid=st_eff.st_gid,
+                        symlink_target=target,
+                        item_count=item_count,
+                    )
+                )
             except OSError:
                 continue
     return entries
@@ -546,3 +589,18 @@ def apply_permissions(
                     os.chmod(fp, mode)
                     changed += 1
     return changed
+
+
+_NAT_SORT_RE = re.compile(r"\d+")
+
+
+def _nat_sort_repl(match: re.Match[str]) -> str:
+    digits = match.group(0)
+    if len(digits) <= 20:
+        return f"\x01{int(digits):020d}"
+    return f"\x02{len(digits):04d}{digits}"
+
+
+def natural_sort_key(text: str) -> str:
+    """Compact C-comparable natural sort string key avoiding list/tuple churn."""
+    return _NAT_SORT_RE.sub(_nat_sort_repl, text.lower())

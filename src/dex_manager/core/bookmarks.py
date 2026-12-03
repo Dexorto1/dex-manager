@@ -6,7 +6,6 @@ import json
 import os
 import pwd
 import urllib.parse
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -249,6 +248,8 @@ class StarredStore:
 
 def load_recent_files(limit: int = 80) -> list[RecentEntry]:
     """Read FreeDesktop recently-used.xbel entries."""
+    import xml.etree.ElementTree as ET
+
     home = _real_home()
     candidates = [
         Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / "recently-used.xbel",

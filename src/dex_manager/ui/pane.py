@@ -52,6 +52,7 @@ from ..core.config import (
     compute_detail_icon_size,
 )
 from ..core.fs_ops import FileEntry
+from ..core.memory import trim_process_memory
 from ..core.metadata import MetadataStore
 from ..core.search import SearchQuery, SearchResult, run_search
 from ..core.vfs import is_vfs_uri, parent_vfs_uri
@@ -69,6 +70,8 @@ class _TabSession:
             return
         self.history = self.history[: self.history_idx + 1]
         self.history.append(location)
+        if len(self.history) > 40:
+            self.history = self.history[-40:]
         self.history_idx = len(self.history) - 1
         self.location = location
 
@@ -144,6 +147,7 @@ class FilePane(QFrame):
         self._view_mode: str = config.default_view_mode
         self._show_hidden: bool = config.show_hidden_default
         self._icon_size: int = config.icon_size
+        self._scroll_step_px: int = 84
         self._search_worker: Optional[_SearchWorker] = None
         self._hover_row: int = -1
         self._hover_view: Optional[QAbstractItemView] = None
@@ -164,10 +168,12 @@ class FilePane(QFrame):
         self.proxy = DirectorySortFilterProxy(self)
         self.proxy.folders_first = config.folders_first
         self.proxy.setSourceModel(self.model)
+        self.model.modelReset.connect(self._update_scroll_step)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(6)
+        self._main_layout = layout
 
         # ── Tab Bar Row ─────────────────────────────────────────────
         tab_row = QHBoxLayout()
@@ -194,52 +200,14 @@ class FilePane(QFrame):
         tab_row.addWidget(self.btn_new_tab)
         layout.addLayout(tab_row)
 
-        # ── Quick Filter Strip (Ctrl+S / /) ─────────────────────────
-        self._filter_bar = QFrame(self)
-        self._filter_bar.setObjectName("SubCard")
-        fb_lay = QHBoxLayout(self._filter_bar)
-        fb_lay.setContentsMargins(8, 4, 8, 4)
-        fb_lay.setSpacing(6)
-        fb_lay.addWidget(QLabel("Filter:"))
-        self._filter_edit = QLineEdit(self._filter_bar)
-        self._filter_edit.setPlaceholderText("Filter items in current folder...")
-        self._filter_edit.textChanged.connect(self.proxy.set_quick_filter)
-        btn_clr_f = QToolButton(self._filter_bar)
-        btn_clr_f.setText("✕")
-        btn_clr_f.clicked.connect(self.hide_quick_filter)
-        fb_lay.addWidget(self._filter_edit, 1)
-        fb_lay.addWidget(btn_clr_f)
-        self._filter_bar.setVisible(False)
-        layout.addWidget(self._filter_bar)
-
-        # ── Deep Search Drawer (Ctrl+F) ─────────────────────────────
-        self._search_bar = QFrame(self)
-        self._search_bar.setObjectName("SubCard")
-        sb_lay = QHBoxLayout(self._search_bar)
-        sb_lay.setContentsMargins(8, 6, 8, 6)
-        sb_lay.setSpacing(6)
-        self._search_name = QLineEdit()
-        self._search_name.setPlaceholderText("Filename (e.g. *.py, report)...")
-        self._search_content = QLineEdit()
-        self._search_content.setPlaceholderText("Containing text (grep)...")
-        self._search_type = QComboBox()
-        self._search_type.addItems(["All", "Files", "Folders", "Symlinks"])
-        self._search_regex = QCheckBox("Regex")
-        self._btn_search_go = QPushButton("Search")
-        self._btn_search_stop = QToolButton()
-        self._btn_search_stop.setText("✕")
-        self._search_name.returnPressed.connect(self._execute_deep_search)
-        self._search_content.returnPressed.connect(self._execute_deep_search)
-        self._btn_search_go.clicked.connect(self._execute_deep_search)
-        self._btn_search_stop.clicked.connect(lambda: self.toggle_search_bar(False))
-        sb_lay.addWidget(self._search_name, 2)
-        sb_lay.addWidget(self._search_content, 2)
-        sb_lay.addWidget(self._search_type)
-        sb_lay.addWidget(self._search_regex)
-        sb_lay.addWidget(self._btn_search_go)
-        sb_lay.addWidget(self._btn_search_stop)
-        self._search_bar.setVisible(False)
-        layout.addWidget(self._search_bar)
+        # Quick Filter Strip & Deep Search Drawer are lazy-built on first open to save RAM
+        self._filter_bar: Optional[QFrame] = None
+        self._filter_edit: Optional[QLineEdit] = None
+        self._search_bar: Optional[QFrame] = None
+        self._search_name: Optional[QLineEdit] = None
+        self._search_content: Optional[QLineEdit] = None
+        self._search_type: Optional[QComboBox] = None
+        self._search_regex: Optional[QCheckBox] = None
 
         # ── View Stack (lazy-instantiated: 1 active view widget at a time) ─
         self._view_stack = QStackedWidget(self)
@@ -313,6 +281,10 @@ class FilePane(QFrame):
                 if delta < 0:
                     self.zoomStepRequested.emit(-ZOOM_STEP)
                     return True
+            elif etype == QEvent.Wheel:
+                self._hide_hover_tip(reset_row=True)
+                if self._handle_view_wheel(view, event):
+                    return True
             if etype == QEvent.MouseMove and watched is view.viewport():
                 idx = view.indexAt(event.pos())  # type: ignore[attr-defined]
                 new_row = idx.row() if idx.isValid() else -1
@@ -362,7 +334,11 @@ class FilePane(QFrame):
             tv.setSortingEnabled(True)
             tv.setSelectionBehavior(QAbstractItemView.SelectRows)
             tv.setRootIsDecorated(False)
-            tv.setUniformRowHeights(False)
+            tv.setUniformRowHeights(True)
+            tv.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+            tv.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+            tv.verticalScrollBar().setSingleStep(self._scroll_step_px)
+            tv.horizontalScrollBar().setSingleStep(max(48, int(round(self._scroll_step_px * 0.75))))
             hdr = tv.header()
             hdr.setStretchLastSection(False)
             hdr.setSectionResizeMode(0, QHeaderView.Stretch)
@@ -412,6 +388,10 @@ class FilePane(QFrame):
             lv = QListView(self)
             self._wire_item_view(lv)
             lv.setResizeMode(QListView.Adjust)
+            lv.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+            lv.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+            lv.verticalScrollBar().setSingleStep(self._scroll_step_px)
+            lv.horizontalScrollBar().setSingleStep(max(48, int(round(self._scroll_step_px * 0.75))))
             self.list_view = lv
         return self.list_view
 
@@ -470,6 +450,8 @@ class FilePane(QFrame):
         if 0 <= index < len(self._tabs_state):
             removed = self._tabs_state.pop(index)
             self._closed_tabs.append(removed.location)
+            if len(self._closed_tabs) > 10:
+                self._closed_tabs = self._closed_tabs[-10:]
             self.tab_bar.removeTab(index)
 
     def reopen_closed_tab(self) -> None:
@@ -590,6 +572,7 @@ class FilePane(QFrame):
 
         self.locationChanged.emit(location)
         self.selectionChanged.emit([])
+        self._update_scroll_step()
 
     def _on_fs_changed(self, _path: str) -> None:
         # Preserve selection where possible when refreshing
@@ -625,9 +608,38 @@ class FilePane(QFrame):
         else:
             tv = self._ensure_tree_view()
             self._view_stack.setCurrentWidget(tv)
+        if self._config.low_ram_mode:
+            self._release_hidden_view(mode)
         self._apply_icon_zoom()
         if persist:
             self._save_folder_view_state()
+
+    def _release_hidden_view(self, active_mode: str) -> None:
+        if active_mode in ("icons", "compact") and self.tree_view is not None:
+            tv = self.tree_view
+            self.tree_view = None
+            self._view_stack.removeWidget(tv)
+            tv.setModel(None)
+            tv.deleteLater()
+            trim_process_memory()
+        elif active_mode == "details" and self.list_view is not None:
+            lv = self.list_view
+            self.list_view = None
+            self._view_stack.removeWidget(lv)
+            lv.setModel(None)
+            lv.deleteLater()
+            trim_process_memory()
+
+    def cleanup(self) -> None:
+        self._hide_hover_tip(reset_row=True)
+        if self._search_worker and self._search_worker.isRunning():
+            self._search_worker.cancel()
+            self._search_worker.wait(150)
+        watched = self._watcher.directories()
+        if watched:
+            self._watcher.removePaths(watched)
+        self.model.clear_entries()
+        trim_process_memory()
 
     def view_mode(self) -> str:
         return self._view_mode
@@ -677,6 +689,75 @@ class FilePane(QFrame):
                 self.model.set_icon_zoom(detail_sz, row_height_hint=detail_sz + 8)
                 self.tree_view.doItemsLayout()
                 self.tree_view.updateGeometries()
+        self._update_scroll_step()
+
+    def _update_scroll_step(self, *_args: Any) -> None:
+        from ..core.config import compute_scroll_step_px
+
+        count = self.proxy.rowCount()
+        sz = max(MIN_ICON_SIZE, min(MAX_ICON_SIZE, self._icon_size))
+        detail_sz = compute_detail_icon_size(sz)
+        row_h = max(76, sz + 40) if self._view_mode == "icons" else max(24, detail_sz + 8)
+        step = compute_scroll_step_px(count, row_h, self._view_mode)
+
+        view = self.tree_view if self._view_mode == "details" else self.list_view
+        if view is not None:
+            vp_h = view.viewport().height()
+            if vp_h > 0:
+                step = min(step, max(72, int(vp_h * 0.85)))
+            view.verticalScrollBar().setSingleStep(step)
+            view.horizontalScrollBar().setSingleStep(max(48, int(round(step * 0.75))))
+        self._scroll_step_px = step
+
+    def _handle_view_wheel(self, view: QAbstractItemView, event: QEvent) -> bool:
+        pix = event.pixelDelta()  # type: ignore[attr-defined]
+        ang = event.angleDelta()  # type: ignore[attr-defined]
+        vbar = view.verticalScrollBar()
+        hbar = view.horizontalScrollBar()
+        step = self._scroll_step_px
+        vp_h = view.viewport().height()
+        if vp_h > 0:
+            step = min(step, max(72, int(vp_h * 0.85)))
+
+        horiz_only = bool(event.modifiers() & Qt.ShiftModifier) or (  # type: ignore[attr-defined]
+            vbar.maximum() <= vbar.minimum() and hbar.maximum() > hbar.minimum()
+        )
+        raw_x = pix.x() if not pix.isNull() and pix.x() != 0 else 0
+        raw_y = pix.y() if not pix.isNull() and pix.y() != 0 else 0
+        scale = max(1.0, step / 84.0)
+
+        def _delta_to_px(pixel_val: int, angle_val: int, base_step: int) -> int:
+            if pixel_val != 0:
+                scaled = int(round(pixel_val * scale))
+                if scaled == 0:
+                    return 1 if pixel_val > 0 else -1
+                return scaled
+            if angle_val != 0:
+                scaled = int(round((angle_val / 120.0) * base_step))
+                if scaled == 0:
+                    return 1 if angle_val > 0 else -1
+                return scaled
+            return 0
+
+        if horiz_only:
+            dx = _delta_to_px(raw_y or raw_x, ang.y() or ang.x(), max(48, int(round(step * 0.75))))
+            if dx != 0 and hbar.maximum() > hbar.minimum():
+                hbar.setValue(hbar.value() - dx)
+                return True
+            return False
+
+        moved = False
+        dy = _delta_to_px(raw_y, ang.y(), step)
+        if dy != 0 and vbar.maximum() > vbar.minimum():
+            vbar.setValue(vbar.value() - dy)
+            moved = True
+
+        dx = _delta_to_px(raw_x, ang.x(), max(48, int(round(step * 0.75))))
+        if dx != 0 and hbar.maximum() > hbar.minimum():
+            hbar.setValue(hbar.value() - dx)
+            moved = True
+
+        return moved
 
     def _save_folder_view_state(self) -> None:
         loc = self.current_location()
@@ -691,24 +772,95 @@ class FilePane(QFrame):
             ),
         )
 
+    def _ensure_filter_bar(self) -> QFrame:
+        if self._filter_bar is None:
+            bar = QFrame(self)
+            bar.setObjectName("SubCard")
+            fb_lay = QHBoxLayout(bar)
+            fb_lay.setContentsMargins(8, 4, 8, 4)
+            fb_lay.setSpacing(6)
+            fb_lay.addWidget(QLabel("Filter:"))
+            edit = QLineEdit(bar)
+            edit.setPlaceholderText("Filter items in current folder...")
+            edit.textChanged.connect(self.proxy.set_quick_filter)
+            edit.textChanged.connect(self._update_scroll_step)
+            btn_clr = QToolButton(bar)
+            btn_clr.setText("✕")
+            btn_clr.clicked.connect(self.hide_quick_filter)
+            fb_lay.addWidget(edit, 1)
+            fb_lay.addWidget(btn_clr)
+            anchor = self._search_bar if self._search_bar is not None else self._view_stack
+            self._main_layout.insertWidget(self._main_layout.indexOf(anchor), bar)
+            self._filter_bar = bar
+            self._filter_edit = edit
+        return self._filter_bar
+
+    def _ensure_search_bar(self) -> QFrame:
+        if self._search_bar is None:
+            bar = QFrame(self)
+            bar.setObjectName("SubCard")
+            sb_lay = QHBoxLayout(bar)
+            sb_lay.setContentsMargins(8, 6, 8, 6)
+            sb_lay.setSpacing(6)
+            self._search_name = QLineEdit(bar)
+            self._search_name.setPlaceholderText("Filename (e.g. *.py, report)...")
+            self._search_content = QLineEdit(bar)
+            self._search_content.setPlaceholderText("Containing text (grep)...")
+            self._search_type = QComboBox(bar)
+            self._search_type.addItems(["All", "Files", "Folders", "Symlinks"])
+            self._search_regex = QCheckBox("Regex", bar)
+            btn_go = QPushButton("Search", bar)
+            btn_stop = QToolButton(bar)
+            btn_stop.setText("✕")
+            self._search_name.returnPressed.connect(self._execute_deep_search)
+            self._search_content.returnPressed.connect(self._execute_deep_search)
+            btn_go.clicked.connect(self._execute_deep_search)
+            btn_stop.clicked.connect(lambda: self.toggle_search_bar(False))
+            sb_lay.addWidget(self._search_name, 2)
+            sb_lay.addWidget(self._search_content, 2)
+            sb_lay.addWidget(self._search_type)
+            sb_lay.addWidget(self._search_regex)
+            sb_lay.addWidget(btn_go)
+            sb_lay.addWidget(btn_stop)
+            self._main_layout.insertWidget(self._main_layout.indexOf(self._view_stack), bar)
+            self._search_bar = bar
+        return self._search_bar
+
     def show_quick_filter(self) -> None:
-        self._filter_bar.setVisible(True)
-        self._filter_edit.setFocus()
-        self._filter_edit.selectAll()
+        bar = self._ensure_filter_bar()
+        bar.setVisible(True)
+        if self._filter_edit is not None:
+            self._filter_edit.setFocus()
+            self._filter_edit.selectAll()
 
     def hide_quick_filter(self) -> None:
-        self._filter_edit.clear()
-        self._filter_bar.setVisible(False)
+        if self._filter_edit is not None:
+            self._filter_edit.clear()
+        if self._filter_bar is not None:
+            self._filter_bar.setVisible(False)
 
     def toggle_search_bar(self, visible: bool) -> None:
-        self._search_bar.setVisible(visible)
         if visible:
-            self._search_name.setFocus()
-            self._search_name.selectAll()
-        elif self.model._is_search_mode:
+            bar = self._ensure_search_bar()
+            bar.setVisible(True)
+            if self._search_name is not None:
+                self._search_name.setFocus()
+                self._search_name.selectAll()
+            return
+        if self._search_bar is not None:
+            self._search_bar.setVisible(False)
+        if self.model._is_search_mode:
             self.reload()
 
     def _execute_deep_search(self) -> None:
+        self._ensure_search_bar()
+        if (
+            self._search_name is None
+            or self._search_content is None
+            or self._search_regex is None
+            or self._search_type is None
+        ):
+            return
         loc = self.current_location()
         if loc.startswith(("trash://", "recent://", "starred://", "search://")):
             root = Path.home()

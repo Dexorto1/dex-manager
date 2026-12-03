@@ -7,13 +7,11 @@ plus the user's monospace font for terminal, permissions, and diff views.
 
 from __future__ import annotations
 
-import configparser
 import os
 import pwd
 import re
 import shutil
 import subprocess
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional
@@ -225,6 +223,8 @@ def _read_xfconf_xml(config_dir: Path) -> Optional[str]:
     try:
         if not xml_path.is_file():
             return None
+        import xml.etree.ElementTree as ET
+
         tree = ET.parse(xml_path)
         for prop in tree.findall(".//property[@name='FontName']"):
             val = prop.attrib.get("value", "").strip()
@@ -239,6 +239,8 @@ def _read_gtk_ini(ini_path: Path, key: str = "gtk-font-name") -> Optional[str]:
     try:
         if not ini_path.is_file():
             return None
+        import configparser
+
         parser = configparser.ConfigParser(interpolation=None)
         parser.read(ini_path, encoding="utf-8")
         if parser.has_option("Settings", key):

@@ -212,11 +212,8 @@ class HeaderToolbar(QFrame):
 
         self.path_entry = QLineEdit(self)
         self.path_entry.setPlaceholderText("Enter path, ~, trash://, recent://, starred:// ...")
-        self._completer_model = QStringListModel(self)
-        completer = QCompleter(self._completer_model, self.path_entry)
-        completer.setCaseSensitivity(Qt.CaseSensitive)
-        completer.setCompletionMode(QCompleter.PopupCompletion)
-        self.path_entry.setCompleter(completer)
+        self._completer_model: Optional[QStringListModel] = None
+        self._completer: Optional[QCompleter] = None
         self.path_entry.textEdited.connect(self._refresh_path_completions)
         self.path_entry.returnPressed.connect(self._submit_entry)
 
@@ -317,7 +314,18 @@ class HeaderToolbar(QFrame):
         self.btn_view_details.setChecked(mode == "details")
         self.btn_view_compact.setChecked(mode == "compact")
 
+    def _ensure_completer(self) -> QStringListModel:
+        if self._completer_model is None or self._completer is None:
+            self._completer_model = QStringListModel(self)
+            completer = QCompleter(self._completer_model, self.path_entry)
+            completer.setCaseSensitivity(Qt.CaseSensitive)
+            completer.setCompletionMode(QCompleter.PopupCompletion)
+            self.path_entry.setCompleter(completer)
+            self._completer = completer
+        return self._completer_model
+
     def focus_path_entry(self) -> None:
+        self._ensure_completer()
         self._path_stack.setCurrentWidget(self.path_entry)
         self.btn_edit_path.setChecked(True)
         self.path_entry.setFocus()
@@ -334,9 +342,10 @@ class HeaderToolbar(QFrame):
             self.show_breadcrumbs()
 
     def _refresh_path_completions(self, text: str) -> None:
+        model = self._ensure_completer()
         raw = os.path.expanduser(text.strip())
         if not raw or raw.startswith(("trash://", "recent://", "starred://")):
-            self._completer_model.setStringList([])
+            model.setStringList([])
             return
         p = Path(raw)
         search_dir = p if raw.endswith("/") and p.is_dir() else p.parent
@@ -346,10 +355,10 @@ class HeaderToolbar(QFrame):
             dirs = sorted(
                 str(d) for d in search_dir.iterdir()
                 if d.is_dir() and not d.name.startswith(".")
-            )[:64]
-            self._completer_model.setStringList(dirs)
+            )[:32]
+            model.setStringList(dirs)
         except OSError:
-            self._completer_model.setStringList([])
+            model.setStringList([])
 
     def _submit_entry(self) -> None:
         raw = self.path_entry.text().strip()

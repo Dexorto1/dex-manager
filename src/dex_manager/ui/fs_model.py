@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import html
-import re
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from PyQt5.QtCore import (
     QAbstractTableModel,
@@ -17,21 +16,24 @@ from PyQt5.QtCore import (
     QUrl,
 )
 
-from ..core.bookmarks import StarredStore, load_recent_files
+from ..core.bookmarks import StarredStore
 from ..core.fs_ops import (
     FileEntry,
     format_size,
     format_timestamp,
     inspect_entry,
+    natural_sort_key,
     rename_item,
     scan_directory,
 )
 from ..core.memory import trim_process_memory
 from ..core.metadata import MetadataStore, guess_mime_type
-from ..core.search import SearchResult
-from ..core.trash import TrashItem, list_trash
-from ..core.vfs import is_vfs_uri, list_cloud_entries, list_ftp_entries, resolve_gvfs_mount_path
+from ..core.vfs import is_vfs_uri, resolve_gvfs_mount_path
 from .icons import clear_thumbnail_cache, icon_for_path
+
+if TYPE_CHECKING:
+    from ..core.search import SearchResult
+    from ..core.trash import TrashItem
 
 COLUMNS = ("Name", "Size", "Type", "Date Modified", "Permissions", "Owner", "Emblems")
 ROLE_ENTRY = Qt.UserRole + 1
@@ -41,15 +43,7 @@ ROLE_SORT_VALUE = Qt.UserRole + 4
 ROLE_TRASH_NAME = Qt.UserRole + 5
 
 
-def _natural_key(text: str) -> list[tuple[int, Any]]:
-    parts = re.split(r"(\d+)", text.lower())
-    key: list[tuple[int, Any]] = []
-    for part in parts:
-        if part.isdigit():
-            key.append((0, int(part)))
-        else:
-            key.append((1, part))
-    return key
+_natural_key = natural_sort_key
 
 
 class DirectoryTableModel(QAbstractTableModel):
@@ -66,16 +60,34 @@ class DirectoryTableModel(QAbstractTableModel):
         self._starred = starred_store
         self._entries: list[FileEntry] = []
         self._trash_map: dict[Path, TrashItem] = {}
-        self._mime_cache: dict[Path, str] = {}
+        self._mime_cache: dict[str, str] = {}
+        self._sort_name_keys: dict[int, str] = {}
         self._location: str = str(Path.home())
         self._date_format: str = "%Y-%m-%d %H:%M"
         self._show_folder_item_count: bool = True
         self._show_thumbnails: bool = True
         self._icon_size: int = 18
         self._row_height_hint: Optional[int] = 26
+        self._cached_row_size: Optional[QSize] = QSize(-1, 26)
+        self._dir_count: int = 0
+        self._file_count: int = 0
         self._is_search_mode: bool = False
         self._rename_callback: Optional[Any] = None
         self._drop_callback: Optional[Any] = None
+
+    def _refresh_row_size_cache(self) -> None:
+        self._cached_row_size = (
+            QSize(-1, self._row_height_hint) if self._row_height_hint is not None else None
+        )
+
+    def _recompute_counts(self) -> None:
+        dirs = sum(1 for e in self._entries if e.is_dir)
+        self._dir_count = dirs
+        self._file_count = len(self._entries) - dirs
+
+    def entry_counts(self) -> tuple[int, int, int]:
+        """Return (total, dir_count, file_count) in O(1) without copying entry lists."""
+        return len(self._entries), self._dir_count, self._file_count
 
     def set_callbacks(self, *, on_rename: Any = None, on_drop: Any = None) -> None:
         self._rename_callback = on_rename
@@ -95,6 +107,7 @@ class DirectoryTableModel(QAbstractTableModel):
         self._show_thumbnails = show_thumbnails
         self._icon_size = icon_size
         self._row_height_hint = row_height_hint
+        self._refresh_row_size_cache()
 
     def set_icon_zoom(self, icon_px: int, row_height_hint: Optional[int] = None) -> None:
         """Update rendered icon size & optional row height live without rescanning disk."""
@@ -102,6 +115,7 @@ class DirectoryTableModel(QAbstractTableModel):
             return
         self._icon_size = icon_px
         self._row_height_hint = row_height_hint
+        self._refresh_row_size_cache()
         if self._entries:
             self.dataChanged.emit(
                 self.index(0, 0),
@@ -136,13 +150,27 @@ class DirectoryTableModel(QAbstractTableModel):
     def trash_item_for(self, path: Path) -> Optional[TrashItem]:
         return self._trash_map.get(path)
 
-    def load_location(self, location: str, *, show_hidden: bool = False) -> Optional[str]:
-        """Populate model from local dir or virtual URI. Returns error message if failed."""
-        had_many = len(self._entries) > 250
+    def clear_entries(self) -> None:
         self.beginResetModel()
         self._entries.clear()
         self._trash_map.clear()
         self._mime_cache.clear()
+        self._sort_name_keys.clear()
+        self._dir_count = 0
+        self._file_count = 0
+        clear_thumbnail_cache()
+        self.endResetModel()
+
+    def load_location(self, location: str, *, show_hidden: bool = False) -> Optional[str]:
+        """Populate model from local dir or virtual URI. Returns error message if failed."""
+        had_many = len(self._entries) > 80
+        self.beginResetModel()
+        self._entries.clear()
+        self._trash_map.clear()
+        self._mime_cache.clear()
+        self._sort_name_keys.clear()
+        self._dir_count = 0
+        self._file_count = 0
         clear_thumbnail_cache()
         self._is_search_mode = False
         self._location = location
@@ -150,6 +178,8 @@ class DirectoryTableModel(QAbstractTableModel):
 
         try:
             if location == "trash://":
+                from ..core.trash import list_trash
+
                 for titem in list_trash():
                     self._trash_map[titem.files_path] = titem
                     try:
@@ -157,6 +187,8 @@ class DirectoryTableModel(QAbstractTableModel):
                     except OSError:
                         continue
             elif location == "recent://":
+                from ..core.bookmarks import load_recent_files
+
                 for rec in load_recent_files(limit=120):
                     try:
                         self._entries.append(inspect_entry(rec.path, count_dir_items=False))
@@ -169,8 +201,12 @@ class DirectoryTableModel(QAbstractTableModel):
                     except OSError:
                         continue
             elif location.startswith(("ftp://", "ftps://")):
+                from ..core.vfs import list_ftp_entries
+
                 self._entries = list_ftp_entries(location, show_hidden=show_hidden)
             elif location.startswith("cloud://"):
+                from ..core.vfs import list_cloud_entries
+
                 self._entries = list_cloud_entries(location, show_hidden=show_hidden)
             elif is_vfs_uri(location):
                 gvfs_local = resolve_gvfs_mount_path(location)
@@ -194,6 +230,7 @@ class DirectoryTableModel(QAbstractTableModel):
         except Exception as exc:
             err = str(exc)
 
+        self._recompute_counts()
         self.endResetModel()
         if had_many:
             trim_process_memory()
@@ -204,6 +241,7 @@ class DirectoryTableModel(QAbstractTableModel):
         self._entries.clear()
         self._trash_map.clear()
         self._mime_cache.clear()
+        self._sort_name_keys.clear()
         self._is_search_mode = True
         self._location = f"search://{root_location}"
         for res in results:
@@ -211,6 +249,7 @@ class DirectoryTableModel(QAbstractTableModel):
                 self._entries.append(inspect_entry(res.path, count_dir_items=False))
             except OSError:
                 continue
+        self._recompute_counts()
         self.endResetModel()
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
@@ -235,12 +274,16 @@ class DirectoryTableModel(QAbstractTableModel):
         return None
 
     def _mime_for(self, entry: FileEntry) -> str:
-        cached = self._mime_cache.get(entry.path)
+        if entry.is_dir:
+            return "Folder"
+        ext = entry.extension
+        key = f".{ext}" if ext else entry.name
+        cached = self._mime_cache.get(key)
         if cached is None:
-            cached = "Folder" if entry.is_dir else guess_mime_type(entry.path, allow_subprocess=False)
-            if len(self._mime_cache) > 512:
+            cached = guess_mime_type(entry.path, allow_subprocess=False)
+            if len(self._mime_cache) > 48:
                 self._mime_cache.clear()
-            self._mime_cache[entry.path] = cached
+            self._mime_cache[key] = cached
         return cached
 
     def data(self, index: QModelIndex, role: int = Qt.DisplayRole) -> Any:
@@ -261,8 +304,8 @@ class DirectoryTableModel(QAbstractTableModel):
             t = self._trash_map.get(entry.path)
             return t.trash_name if t else ""
 
-        if role == Qt.SizeHintRole and self._row_height_hint is not None:
-            return QSize(-1, self._row_height_hint)
+        if role == Qt.SizeHintRole and self._cached_row_size is not None:
+            return self._cached_row_size
 
         if role == Qt.DecorationRole and col == 0:
             if self._location == "trash://" and entry.path in self._trash_map:
@@ -313,7 +356,11 @@ class DirectoryTableModel(QAbstractTableModel):
 
         if role == ROLE_SORT_VALUE:
             if col == 0:
-                return _natural_key(entry.name)
+                cached_key = self._sort_name_keys.get(row)
+                if cached_key is None:
+                    cached_key = _natural_key(entry.name)
+                    self._sort_name_keys[row] = cached_key
+                return cached_key
             if col == 1:
                 return entry.item_count if (entry.is_dir and entry.item_count is not None) else entry.size
             if col == 2:
@@ -385,6 +432,7 @@ class DirectoryTableModel(QAbstractTableModel):
                 new_path,
                 count_dir_items=self._show_folder_item_count,
             )
+            self._sort_name_keys.pop(index.row(), None)
             self.dataChanged.emit(index, self.index(index.row(), len(COLUMNS) - 1))
             return True
         except Exception:

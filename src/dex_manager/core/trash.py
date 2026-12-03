@@ -89,6 +89,32 @@ def trash_item(path: Path, trash_root: Optional[Path] = None) -> TrashItem:
     )
 
 
+def count_trash_items(trash_root: Optional[Path] = None) -> int:
+    """Count Trash items in O(N) scandir without reading or parsing .trashinfo files."""
+    if trash_root is not None:
+        root = trash_root
+    else:
+        data_home = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+        root = data_home / "Trash"
+    files_dir = root / "files"
+    info_dir = root / "info"
+    if not info_dir.is_dir() or not files_dir.is_dir():
+        return 0
+    count = 0
+    try:
+        with os.scandir(info_dir) as it:
+            for dirent in it:
+                name = dirent.name
+                if not name.endswith(".trashinfo"):
+                    continue
+                target = files_dir / name[: -len(".trashinfo")]
+                if target.exists() or target.is_symlink():
+                    count += 1
+    except OSError:
+        return 0
+    return count
+
+
 def list_trash(trash_root: Optional[Path] = None) -> list[TrashItem]:
     """List all entries currently inside Trash."""
     files_dir, info_dir = _ensure_trash_dirs(trash_root)

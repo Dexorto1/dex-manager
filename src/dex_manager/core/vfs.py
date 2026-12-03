@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ftplib
 import json
 import os
 import re
@@ -10,11 +9,10 @@ import shutil
 import subprocess
 import threading
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from .fs_ops import FileEntry
 
@@ -77,8 +75,10 @@ def parent_vfs_uri(uri: str) -> Optional[str]:
     return urllib.parse.urlunparse(rebuilt)
 
 
-def _open_ftp(info: ParsedVFS, timeout: float = 10.0) -> ftplib.FTP:
-    ftp: ftplib.FTP = ftplib.FTP_TLS(timeout=timeout) if info.scheme == "ftps" else ftplib.FTP(timeout=timeout)
+def _open_ftp(info: ParsedVFS, timeout: float = 10.0) -> Any:
+    import ftplib
+
+    ftp: Any = ftplib.FTP_TLS(timeout=timeout) if info.scheme == "ftps" else ftplib.FTP(timeout=timeout)
     ftp.connect(info.host, info.port or 21)
     user = info.username or "anonymous"
     passwd = info.password or "anonymous@"
@@ -124,6 +124,8 @@ def _parse_ftp_list_line(line: str, parent_uri: str) -> Optional[FileEntry]:
 
 
 def list_ftp_entries(uri: str, *, show_hidden: bool = False) -> list[FileEntry]:
+    import ftplib
+
     info = parse_vfs_uri(uri)
     ftp = _open_ftp(info)
     entries: list[FileEntry] = []
@@ -432,6 +434,8 @@ def download_url_to_dir(
         return ftp_download_file(url, dest_dir, on_progress=on_progress, cancel_event=cancel_event)
     if url.startswith("cloud://"):
         return cloud_download_file(url, dest_dir)
+
+    import urllib.request
 
     parsed = urllib.parse.urlparse(url)
     fname = Path(urllib.parse.unquote(parsed.path)).name or "downloaded_file"
